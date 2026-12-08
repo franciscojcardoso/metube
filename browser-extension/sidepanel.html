@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MeTube Helper</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <header>
+    <div>
+      <p class="eyebrow">MeTube Helper</p>
+      <h1>Downloads</h1>
+    </div>
+    <span id="connection" class="status offline">Desconectado</span>
+  </header>
+
+  <section class="send-card">
+    <p id="page-title" class="page-title">Carregando página atual…</p>
+    <p id="page-url" class="page-url"></p>
+    <div class="send-actions">
+      <select id="download-type" aria-label="Tipo do download">
+        <option value="video">Vídeo</option>
+        <option value="audio">Áudio</option>
+      </select>
+      <button id="send-current" type="button">Enviar ao MeTube</button>
+    </div>
+    <p id="send-message" class="message" role="status"></p>
+  </section>
+
+  <nav class="tabs" aria-label="Categorias de downloads">
+    <button class="tab active" data-list="queue" type="button">Ativos <span id="queue-count">0</span></button>
+    <button class="tab" data-list="pending" type="button">Pendentes <span id="pending-count">0</span></button>
+    <button class="tab" data-list="done" type="button">Concluídos <span id="done-count">0</span></button>
+  </nav>
+
+  <main id="downloads" aria-live="polite"></main>
+
+  <footer>
+    <button id="open-metube" class="secondary" type="button">Abrir MeTube</button>
+    <button id="settings-toggle" class="secondary" type="button">Configurar</button>
+  </footer>
+  <section id="settings" class="settings" hidden>
+    <label for="metube-url">Endereço do MeTube</label>
+    <div class="settings-row">
+      <input id="metube-url" type="url" value="http://127.0.0.1:8081">
+      <button id="save-settings" type="button">Salvar</button>
+    </div>
+  </section>
+
+  <script src="sidepanel.js"></script>
+</body>
+</html>

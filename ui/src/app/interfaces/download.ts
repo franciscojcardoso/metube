@@ -2,6 +2,8 @@
 export interface Download {
   id: string;
   title: string;
+  final_name?: string;
+  rename_error?: string;
   url: string;
   download_type: string;
   codec?: string;
@@ -20,6 +22,7 @@ export interface Download {
   transcription_error?: string;
   ytdl_options_presets?: string[];
   ytdl_options_overrides?: Record<string, unknown>;
+  referer?: string;
   clip_start?: number;
   clip_end?: number;
   live_status?: string;

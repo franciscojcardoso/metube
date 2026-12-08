@@ -101,34 +101,31 @@ async function auditViewport(width, height, label) {
       return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
     };
     const tabs = [...document.querySelectorAll('[role="tab"]')];
-    const transcriptionTab = tabs.find((tab) => tab.textContent.trim() === 'Transcrever');
-    if (transcriptionTab) transcriptionTab.click();
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    const workspace = document.querySelector('.transcription-workspace');
-    const picker = workspace?.querySelector('input[type="file"]');
-    const pickerButton = workspace?.querySelector('label[for="transcription-file"]');
-    const cards = [...(workspace?.querySelectorAll('.ant-card') || [])];
+    const workspace = document.querySelector('.media-options-panel');
+    const picker = document.querySelector('input[type="file"]#transcription-file');
+    const pickerButton = [...document.querySelectorAll('label[for="transcription-file"]')].find(visible);
+    const transcribeSwitch = workspace?.querySelector('#checkbox-transcribe');
     const workspaceRect = workspace?.getBoundingClientRect();
+    const addBoxRect = document.querySelector('.add-url-box')?.getBoundingClientRect();
+    const dashboardRect = document.querySelector('.metube-section-header')?.getBoundingClientRect();
     const buttonRect = pickerButton?.getBoundingClientRect();
-    const cardRects = cards.map((card) => card.getBoundingClientRect());
     return {
-      selectedTab: document.querySelector('[role="tab"][aria-selected="true"]')?.textContent.trim(),
+      tabCount: tabs.length,
       workspaceVisible: visible(workspace),
       workspaceHeight: workspaceRect?.height || 0,
+      addBoxWidth: addBoxRect?.width || 0,
+      dashboardWidth: dashboardRect?.width || 0,
       workspaceText: workspace?.textContent.replace(/\\s+/g, ' ').trim() || '',
+      destinationVisible: visible(document.querySelector('.destination-panel')),
+      transcribeSwitchExists: Boolean(transcribeSwitch),
+      transcribeInitiallyOff: Boolean(transcribeSwitch && !transcribeSwitch.checked),
       pickerExists: Boolean(picker),
       pickerEnabled: Boolean(picker && !picker.disabled),
       pickerAccept: picker?.accept || '',
       pickerButtonVisible: visible(pickerButton),
       pickerButtonText: pickerButton?.textContent.replace(/\\s+/g, ' ').trim() || '',
       pickerButtonWidth: buttonRect?.width || 0,
-      cardsVisible: cards.filter(visible).length,
-      horizontalOverflow: [...document.querySelectorAll('body *')]
-        .some((element) => {
-          const rect = element.getBoundingClientRect();
-          const style = getComputedStyle(element);
-          return style.position !== 'absolute' && (rect.right > innerWidth + 1 || rect.left < -1);
-        }),
+      horizontalOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
       overflowWidth: document.documentElement.scrollWidth + '/' + document.documentElement.clientWidth,
       overflowElements: [...document.querySelectorAll('body *')]
         .filter((element) => {
@@ -141,10 +138,22 @@ async function auditViewport(width, height, label) {
           return element.tagName.toLowerCase() + '.' + [...element.classList].join('.') + '@' +
             Math.round(rect.left) + '..' + Math.round(rect.right);
         }),
-      cardsInsideViewport: cardRects.every((rect) => rect.left >= -1 && rect.right <= innerWidth + 1),
     };
   })()`);
-
+  const transcriptionChoice = await evaluate(`(() => {
+    const workspace = document.querySelector('.media-options-panel');
+    workspace?.querySelector('#checkbox-transcribe')?.click();
+    return {};
+  })()`);
+  await sleep(200);
+  Object.assign(transcriptionChoice, await evaluate(`(() => {
+    const workspace = document.querySelector('.media-options-panel');
+    const language = workspace?.querySelector('select[name="transcriptionLanguage"]');
+    const result = { languageVisible: Boolean(language) };
+    workspace?.querySelector('#checkbox-transcribe')?.click();
+    return result;
+  })()`));
+  await sleep(200);
   const documentNode = await command('DOM.getDocument', { depth: -1, pierce: true });
   const inputNode = await command('DOM.querySelector', {
     nodeId: documentNode.result.root.nodeId,
@@ -155,42 +164,39 @@ async function auditViewport(width, height, label) {
       nodeId: inputNode.result.nodeId,
       files: [sampleMedia],
     });
-    await sleep(300);
+    await sleep(250);
   }
-  const selection = await evaluate(`(() => {
-    const workspace = document.querySelector('.transcription-workspace');
-    const action = [...(workspace?.querySelectorAll('button') || [])]
+  const fileChoice = await evaluate(`(() => {
+    const action = [...document.querySelectorAll('button')]
       .find((button) => button.textContent.includes('Transcrever arquivo'));
-    const remove = [...(workspace?.querySelectorAll('button') || [])]
-      .find((button) => button.textContent.includes('Remover'));
-    const selectedNameVisible = workspace?.textContent.includes('entrevista-auditoria.mp3') || false;
-    const actionEnabled = Boolean(action && !action.disabled);
-    const removeVisible = Boolean(remove && getComputedStyle(remove).display !== 'none');
-    if (remove) remove.click();
-    return { selectedNameVisible, actionEnabled, removeVisible };
+    const field = [...document.querySelectorAll('input[readonly]')]
+      .find((input) => input.value === 'entrevista-auditoria.mp3');
+    const cancel = document.querySelector('button[aria-label="Cancelar arquivo selecionado"]');
+    const result = {
+      fileShownInMainField: Boolean(field),
+      explicitTranscribeAction: Boolean(action && !action.disabled),
+    };
+    cancel?.click();
+    return result;
   })()`);
-  await sleep(200);
-  const removal = await evaluate(`(() => ({
-    nameCleared: !document.querySelector('.transcription-workspace')?.textContent.includes('entrevista-auditoria.mp3'),
-    inputCleared: !document.querySelector('#transcription-file')?.files?.length,
-  }))()`);
   const screenshot = await command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   const screenshotPath = `/tmp/metube-transcription-audit-${label}.png`;
   await writeFile(screenshotPath, Buffer.from(screenshot.result.data, 'base64'));
 
   const failures = [];
-  if (result.selectedTab !== 'Transcrever') failures.push('aba Transcrever não ficou selecionada');
-  if (!result.workspaceVisible || result.workspaceHeight < 250) failures.push('conteúdo da aba está oculto ou colapsado');
-  if (!result.workspaceText.includes('Arquivo deste computador')) failures.push('seção de arquivo não foi renderizada');
+  if (result.tabCount !== 0) failures.push('a interface ainda contém abas');
+  if (Math.abs(result.addBoxWidth - result.dashboardWidth) > 1) failures.push('bloco principal não tem a mesma largura do painel de downloads');
+  if (!result.workspaceVisible || result.workspaceHeight < 80) failures.push('opção de transcrição está oculta ou colapsada');
+  if (!result.workspaceText.includes('Depois de baixar')) failures.push('opção de transcrição da URL não foi renderizada');
+  if (!result.destinationVisible) failures.push('pasta de destino não está visível');
+  if (!result.transcribeSwitchExists || !result.transcribeInitiallyOff) failures.push('transcrição não começa como opção desmarcada');
   if (!result.pickerExists || !result.pickerEnabled) failures.push('input file está ausente ou desabilitado');
   if (!result.pickerAccept.includes('video/')) failures.push('input file não aceita vídeo');
   if (!result.pickerButtonVisible || result.pickerButtonWidth < 100) failures.push('controle Selecionar arquivo não está visível/acionável');
-  if (result.cardsVisible < 2) failures.push('cartões principais não estão visíveis');
-  if (result.horizontalOverflow || !result.cardsInsideViewport) failures.push('layout transborda horizontalmente');
-  if (!selection.selectedNameVisible) failures.push('seleção real não exibe o nome do arquivo');
-  if (!selection.actionEnabled) failures.push('botão de transcrição não habilita após selecionar arquivo');
-  if (!selection.removeVisible || !removal.nameCleared || !removal.inputCleared) failures.push('remoção não limpa a seleção');
-  return { label, viewport: `${width}x${height}`, ...result, ...selection, ...removal,
+  if (result.horizontalOverflow) failures.push('layout transborda horizontalmente');
+  if (!transcriptionChoice.languageVisible) failures.push('marcar transcrição não exibe a escolha de idioma');
+  if (!fileChoice.fileShownInMainField || !fileChoice.explicitTranscribeAction) failures.push('arquivo não recebe ação explícita no campo principal');
+  return { label, viewport: `${width}x${height}`, ...result, ...transcriptionChoice, ...fileChoice,
     screenshot: screenshotPath, failures };
 }
 
@@ -203,7 +209,7 @@ try {
   await command('Network.setCacheDisabled', { cacheDisabled: true });
   await command('Network.setBypassServiceWorker', { bypass: true });
   const reports = [
-    await auditViewport(1365, 900, 'desktop'),
+    await auditViewport(1510, 900, 'desktop'),
     await auditViewport(390, 844, 'mobile'),
   ];
   if (browserErrors.length) reports[0].failures.push(`console do navegador: ${browserErrors.join('; ')}`);

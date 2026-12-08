@@ -1,7 +1,8 @@
+<a class="skip-link" href="#main-content">Pular para o conteúdo</a>
 <nav class="navbar navbar-expand-md navbar-dark">
   <div class="container-fluid">
     <a class="navbar-brand d-flex align-items-center" href="#">
-      <img src="assets/icons/android-chrome-192x192.png" alt="MeTube Logo" height="32" class="me-2">
+      <img src="assets/icons/android-chrome-192x192.png" alt="" width="32" height="32" class="me-2">
       MeTube
     </a>
     <div class="download-metrics">
@@ -37,10 +38,10 @@
       }
     </div>
     <!--
-    <button class="navbar-toggler" type="button" data-toggle="collapse" data-target="#navbarsDefault" aria-controls="navbarsDefault" aria-expanded="false" aria-label="Toggle navigation">
+    <button class="navbar-toggler" type="button" data-toggle="collapse" data-target="#navbarsPadrão" aria-controls="navbarsPadrão" aria-expanded="false" aria-label="Toggle navigation">
       <span class="navbar-toggler-icon"></span>
     </button>
-    <div class="collapse navbar-collapse" id="navbarsDefault">
+    <div class="collapse navbar-collapse" id="navbarsPadrão">
       <ul class="navbar-nav mr-auto">
         <li class="nav-item active">
           <a class="nav-link" href="#">Home <span class="sr-only">(current)</span></a>
@@ -52,6 +53,7 @@
       <div class="nav-item dropdown" ngbDropdown placement="bottom-end">
         <button class="btn btn-link nav-link py-2 px-0 px-sm-2 dropdown-toggle d-flex align-items-center"
           id="theme-select"
+          aria-label="Alterar tema"
           type="button"
           aria-expanded="false"
           ngbDropdownToggle>
@@ -83,43 +85,113 @@
   </div>
 </nav>
 
-<main role="main" class="container container-xl">
-  <form #f="ngForm">
-    <div class="container add-url-box">
-      <div class="workspace-tabs" role="tablist" aria-label="Área de trabalho">
-        <button nz-button type="button" role="tab" class="workspace-tab"
-          [class.workspace-tab-active]="activeWorkspaceTab === 'download'"
-          [attr.aria-selected]="activeWorkspaceTab === 'download'"
-          aria-controls="download-workspace"
-          (click)="selectWorkspaceTab('download')">
-          <fa-icon [icon]="faDownload" />
-          Baixar
-        </button>
-        <button nz-button type="button" role="tab" class="workspace-tab"
-          [class.workspace-tab-active]="activeWorkspaceTab === 'transcribe'"
-          [attr.aria-selected]="activeWorkspaceTab === 'transcribe'"
-          aria-controls="transcription-workspace"
-          (click)="selectWorkspaceTab('transcribe')">
-          <fa-icon [icon]="faFileLines" />
-          Transcrever
-        </button>
-      </div>
+<main id="main-content" tabindex="-1" class="container container-xl">
+  <header class="workspace-heading">
+    <h1>O que você quer fazer?</h1>
+    <p>Baixe um vídeo, transforme áudio em texto ou una seus arquivos.</p>
+  </header>
+  <nav class="workspace-tabs" aria-label="Ferramentas do MeTube">
+    <button type="button" class="workspace-tab" [class.active]="workspaceMode === 'download'" [attr.aria-pressed]="workspaceMode === 'download'" aria-controls="download-workspace" [disabled]="localTranscriptionInProgress || addInProgress" (click)="selectWorkspace('download')"><fa-icon [icon]="faDownload" aria-hidden="true" /><span><strong>Baixar</strong><small>Vídeo ou áudio de um link</small></span></button>
+    <button type="button" class="workspace-tab" [class.active]="workspaceMode === 'transcribe'" [attr.aria-pressed]="workspaceMode === 'transcribe'" aria-controls="transcribe-workspace" [disabled]="localTranscriptionInProgress || addInProgress" (click)="selectWorkspace('transcribe')"><fa-icon [icon]="faFileImport" aria-hidden="true" /><span><strong>Transcrever</strong><small>Arquivo de áudio ou vídeo</small></span></button>
+    <button type="button" class="workspace-tab" [class.active]="workspaceMode === 'merge'" [attr.aria-pressed]="workspaceMode === 'merge'" aria-controls="merge-workspace" [disabled]="localTranscriptionInProgress || addInProgress" (click)="selectWorkspace('merge')"><fa-icon [icon]="faFileExport" aria-hidden="true" /><span><strong>Unir arquivos</strong><small>Uma sequência, um arquivo</small></span></button>
+  </nav>
+  <div id="merge-workspace" class="merge-workspace" [hidden]="workspaceMode !== 'merge'"><app-merge-files /></div>
+  <section id="transcribe-workspace" class="task-panel" [hidden]="workspaceMode !== 'transcribe'" aria-labelledby="transcribe-title">
+    <header class="task-heading"><h2 id="transcribe-title">Transcrever um arquivo</h2><p>Selecione uma gravação para gerar uma transcrição em texto.</p></header>
+    <div class="transcribe-fields">
+      <div><label class="form-label" for="transcription-file">Selecionar arquivo de áudio ou vídeo</label>
+          <input id="transcription-file" class="form-control" type="file"
+            accept="audio/*,video/*,.mp3,.mp4,.m4a,.wav,.webm,.ogg,.flac,.mov,.mkv,.aac,.opus"
+            [disabled]="downloads.loading || addInProgress || localTranscriptionInProgress"
+            (change)="onTranscriptionFileSelect($event)" aria-describedby="transcribe-file-help">
 
-      @if (activeWorkspaceTab === 'download') {
-      <div id="download-workspace" role="tabpanel" aria-label="Baixar">
-      <!-- Main URL Input with Download Button -->
+        <p id="transcribe-file-help" class="form-text">MP3, MP4, M4A, WAV e outros formatos de áudio e vídeo.</p>
+      </div>
+      <div><label class="form-label" for="local-transcription-language">Idioma da gravação</label><select id="local-transcription-language" class="form-select" [(ngModel)]="transcriptionLanguage" (change)="transcriptionLanguageChanged()" [disabled]="localTranscriptionInProgress"><option value="auto">Detectar automaticamente</option>@for (language of subtitleLanguages; track language.id) {<option [value]="language.id">{{ language.text }}</option>}</select></div>
+    </div>
+    @if (!transcriptionEnabled()) {<p class="alert alert-warning mt-3" role="status">O serviço de transcrição está indisponível. Verifique o serviço local Whisper e tente novamente.</p>}
+    <div class="task-action-row">
+      <button class="btn btn-primary" type="button" (click)="uploadSelectedFile()" [disabled]="!selectedTranscriptionFile || localTranscriptionInProgress || !transcriptionEnabled()">@if (localTranscriptionInProgress) {<span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>}{{ localTranscriptionInProgress ? 'Transcrevendo…' : 'Transcrever arquivo' }}</button>
+      @if (selectedTranscriptionFile) {<button class="btn btn-outline-secondary" type="button" (click)="clearTranscriptionFile()" [disabled]="localTranscriptionInProgress">Remover arquivo</button>}
+      <span class="form-text m-0">O texto será salvo na pasta de destino configurada.</span>
+    </div>
+    <ng-container [ngTemplateOutlet]="transcriptionFeedback" />
+  </section>
+  <ng-template #transcriptionFeedback>
+        @if (localTranscriptionInProgress) {
+          <div class="transcription-progress" role="status" aria-live="polite">
+            <div class="transcription-progress-label">
+              @if (transcriptionProgressPhase === 'uploading') {
+                <strong>Enviando arquivo</strong>
+                <span>{{ transcriptionUploadProgress }}%</span>
+              } @else {
+                <strong>Transcrevendo áudio</strong>
+                <span>
+                  Decorrido: {{ formatTranscriptionTime(transcriptionElapsedSeconds) }}
+                  @if (transcriptionRemainingSeconds() !== null) {
+                    · Restante estimado: {{ formatTranscriptionTime(transcriptionRemainingSeconds()!) }}
+                  } @else {
+                    · Calculando estimativa…
+                  }
+                </span>
+              }
+            </div>
+            <div class="progress"
+              [class.progress-indeterminate]="transcriptionProgressPhase === 'transcribing' && !transcriptionEstimatedSeconds"
+              [attr.aria-label]="transcriptionProgressPhase === 'uploading' ? 'Progresso do envio' : 'Transcrição em andamento'"
+              [attr.aria-valuenow]="transcriptionProgressPhase === 'uploading' ? transcriptionUploadProgress : null"
+              aria-valuemin="0" aria-valuemax="100">
+              <div class="progress-bar" [style.width.%]="transcriptionProgressPhase === 'uploading' ? transcriptionUploadProgress : transcriptionProgressPercent()"></div>
+            </div>
+          </div>
+        }
+        @if (transcriptionResultStatus) {
+          <nz-alert class="transcription-result" nzShowIcon
+            [nzType]="transcriptionResultStatus"
+            [nzMessage]="transcriptionResultTitle"
+            [nzDescription]="transcriptionResultMessage"
+            nzCloseable
+            (nzOnClose)="clearTranscriptionResult()">
+          </nz-alert>
+        }
+  </ng-template>
+  <form id="download-workspace" #f="ngForm" [hidden]="workspaceMode !== 'download'">
+    <div class="add-url-box">
+      <header class="task-heading"><h2>Baixar de um link</h2><p>Cole o endereço do vídeo, áudio ou playlist para salvar uma cópia.</p></header>
+      <label class="form-label d-none d-md-block" for="download-url-desktop">Link do vídeo ou áudio</label><label class="form-label d-md-none" for="download-url-mobile">Link do vídeo ou áudio</label>
       <div class="row mb-4">
         <div class="col">
           <ng-template #urlBarActions>
-            @if (addInProgress && cancelRequested) {
+            @if (selectedTranscriptionFile) {
+              <button class="btn btn-primary btn-lg px-3" type="button"
+                (click)="uploadSelectedFile()"
+                [disabled]="localTranscriptionInProgress || !transcriptionEnabled()">
+                @if (localTranscriptionInProgress) {
+                  <span class="spinner-border spinner-border-sm me-2" role="status"></span>
+                  Transcrevendo…
+                } @else {
+                  Transcrever arquivo
+                }
+              </button>
+              <label for="transcription-file" class="btn btn-outline-secondary btn-lg px-3 mb-0"
+                [class.disabled]="localTranscriptionInProgress">
+                Trocar arquivo
+              </label>
+              <button class="btn btn-outline-danger btn-lg px-3" type="button"
+                (click)="clearTranscriptionFile()"
+                [disabled]="localTranscriptionInProgress"
+                aria-label="Cancelar arquivo selecionado">
+                <fa-icon [icon]="faTimesCircle" />
+              </button>
+            } @else if (addInProgress && cancelRequested) {
               <button class="btn btn-warning btn-lg px-3" type="button" disabled>
                 <span class="spinner-border spinner-border-sm me-1" role="status"></span>
-                Cancelando...
+                Cancelando…
               </button>
             } @else if (addInProgress) {
               <button class="btn btn-secondary btn-lg px-3 add-progress-btn" type="button" disabled>
                 <span class="spinner-border spinner-border-sm me-2" role="status"></span>
-                Adicionando...
+                Adicionando…
               </button>
               <button class="btn btn-outline-danger btn-lg px-3 add-cancel-btn"
                 type="button"
@@ -128,58 +200,72 @@
                 title="Cancelar adição da URL">
                 <fa-icon [icon]="faTimesCircle" class="me-1" /> Cancelar
               </button>
-            } @else if (subscribeInProgress) {
-              <button class="btn btn-primary btn-lg px-4" type="button" disabled>
-                Baixar
-              </button>
-              <button class="btn btn-outline-secondary btn-lg px-3" type="button" disabled>
-                <span class="spinner-border spinner-border-sm me-2" role="status"></span>
-                Inscrevendo...
-              </button>
             } @else {
               <button class="btn btn-primary btn-lg px-4" type="submit"
                 (click)="addDownload()"
-                [disabled]="downloads.loading">
+                [disabled]="downloads.loading || localTranscriptionInProgress">
                 Baixar
               </button>
-              <button class="btn btn-outline-secondary btn-lg px-3" type="button"
-                (click)="addSubscription()"
-                [disabled]="downloads.loading">
-                Inscrever
-              </button>
+              <button type="button" class="btn btn-outline-secondary btn-lg px-3" (click)="selectWorkspace('transcribe')" [disabled]="downloads.loading || addInProgress || localTranscriptionInProgress">Transcrever arquivo</button>
             }
           </ng-template>
 
+
           <!-- Narrow viewports: full-width field, then Bootstrap btn-group (no faux input-group strip) -->
           <div class="vstack gap-2 d-md-none">
-            <input type="text"
+            <input id="download-url-mobile" aria-label="Link do vídeo ou áudio" name="downloadUrlMobile" type="text"
               autocomplete="off"
               spellcheck="false"
               class="form-control form-control-lg"
-              placeholder="Cole a URL do vídeo, canal ou playlist"
-              [(ngModel)]="addUrl"
-              [ngModelOptions]="{standalone: true}"
-              [disabled]="addInProgress || subscribeInProgress || downloads.loading">
-            <div class="btn-group w-100" role="group" aria-label="Baixar ou inscrever">
+              [placeholder]="selectedTranscriptionFile ? '' : 'Cole a URL do vídeo, canal ou playlist'"
+              [value]="selectedTranscriptionFile?.name || addUrl || ''"
+              (input)="addUrl = $any($event.target).value"
+              [readOnly]="!!selectedTranscriptionFile"
+              [disabled]="addInProgress || subscribeInProgress || downloads.loading || localTranscriptionInProgress">
+            <div class="btn-group w-100" role="group" aria-label="Baixar URL ou selecionar arquivo">
               <ng-container [ngTemplateOutlet]="urlBarActions" />
             </div>
           </div>
 
           <!-- md and up: standard input-group so Bootstrap handles fused borders -->
-          <div class="input-group input-group-lg shadow-sm d-none d-md-flex">
-            <input type="text"
+          <div class="input-group input-group-lg d-none d-md-flex">
+            <input id="download-url-desktop" aria-label="Link do vídeo ou áudio" name="downloadUrl" type="text"
               autocomplete="off"
               spellcheck="false"
               class="form-control form-control-lg"
-              placeholder="Cole a URL do vídeo, canal ou playlist"
-              [(ngModel)]="addUrl"
-              [ngModelOptions]="{standalone: true}"
-              [disabled]="addInProgress || subscribeInProgress || downloads.loading">
+              [placeholder]="selectedTranscriptionFile ? '' : 'Cole a URL do vídeo, canal ou playlist'"
+              [value]="selectedTranscriptionFile?.name || addUrl || ''"
+              (input)="addUrl = $any($event.target).value"
+              [readOnly]="!!selectedTranscriptionFile"
+              [disabled]="addInProgress || subscribeInProgress || downloads.loading || localTranscriptionInProgress">
             <ng-container [ngTemplateOutlet]="urlBarActions" />
           </div>
         </div>
       </div>
 
+      <div class="destination-panel mb-3">
+        <div class="destination-copy">
+          <strong>Pasta de destino</strong>
+          @if (downloads.configuration['DESKTOP_MODE']) {
+            <span>{{ desktopDownloadDir }}{{ folder ? '/' + folder : '' }}</span>
+          } @else {
+            <span>{{ folder || 'Pasta padrão de downloads' }}</span>
+          }
+        </div>
+        <div class="input-group destination-control">
+          <span class="input-group-text"><fa-icon [icon]="faFolderOpen" /></span>
+          <input type="text" class="form-control" placeholder="Pasta padrão"
+            aria-label="Pasta de destino" name="folder" [(ngModel)]="folder"
+            [ngbTypeahead]="searchFolder"
+            [editable]="!!downloads.configuration['CREATE_CUSTOM_DIRS']"
+            (focus)="folderFocus$.next($any($event.target).value)"
+            (click)="folderClick$.next($any($event.target).value)"
+            #folderTypeahead="ngbTypeahead"
+            [disabled]="addInProgress || localTranscriptionInProgress || downloads.loading">
+        </div>
+      </div>
+
+      <h3 class="group-heading">Como você quer salvar?</h3>
       <!-- Options Row -->
       <div class="row mb-3 g-3">
         @if (downloadType === 'video') {
@@ -187,7 +273,7 @@
             <div class="input-group">
               <span class="input-group-text">Tipo</span>
               <select class="form-select"
-                name="downloadType"
+                aria-label="Tipo de mídia" name="downloadType"
                 [(ngModel)]="downloadType"
                 (change)="downloadTypeChanged()"
                 [disabled]="addInProgress || subscribeInProgress || downloads.loading">
@@ -201,7 +287,7 @@
             <div class="input-group">
               <span class="input-group-text">Codec</span>
               <select class="form-select"
-                name="codec"
+                aria-label="Codec do vídeo" name="codec"
                 [(ngModel)]="codec"
                 (change)="codecChanged()"
                 [disabled]="addInProgress || subscribeInProgress || downloads.loading">
@@ -215,7 +301,7 @@
             <div class="input-group">
               <span class="input-group-text">Formato</span>
               <select class="form-select"
-                name="format"
+                aria-label="Formato do arquivo" name="format"
                 [(ngModel)]="format"
                 (change)="formatChanged()"
                 [disabled]="addInProgress || subscribeInProgress || downloads.loading">
@@ -229,7 +315,7 @@
             <div class="input-group">
               <span class="input-group-text">Qualidade</span>
               <select class="form-select"
-                name="quality"
+                aria-label="Qualidade" name="quality"
                 [(ngModel)]="quality"
                 (change)="qualityChanged()"
                 [disabled]="addInProgress || subscribeInProgress || downloads.loading || !showQualitySelector()">
@@ -244,7 +330,7 @@
             <div class="input-group">
               <span class="input-group-text">Tipo</span>
               <select class="form-select"
-                name="downloadType"
+                aria-label="Tipo de mídia" name="downloadType"
                 [(ngModel)]="downloadType"
                 (change)="downloadTypeChanged()"
                 [disabled]="addInProgress || subscribeInProgress || downloads.loading">
@@ -258,7 +344,7 @@
             <div class="input-group">
               <span class="input-group-text">Formato</span>
               <select class="form-select"
-                name="format"
+                aria-label="Formato do arquivo" name="format"
                 [(ngModel)]="format"
                 (change)="formatChanged()"
                 [disabled]="addInProgress || subscribeInProgress || downloads.loading">
@@ -272,7 +358,7 @@
             <div class="input-group">
               <span class="input-group-text">Qualidade</span>
               <select class="form-select"
-                name="quality"
+                aria-label="Qualidade" name="quality"
                 [(ngModel)]="quality"
                 (change)="qualityChanged()"
                 [disabled]="addInProgress || subscribeInProgress || downloads.loading">
@@ -288,7 +374,7 @@
             <div class="input-group">
               <span class="input-group-text">Tipo</span>
               <select class="form-select"
-                name="downloadType"
+                aria-label="Tipo de mídia" name="downloadType"
                 [(ngModel)]="downloadType"
                 (change)="downloadTypeChanged()"
                 [disabled]="addInProgress || subscribeInProgress || downloads.loading">
@@ -300,9 +386,9 @@
           </div>
           <div class="col-12 col-md-6 col-lg-3">
             <div class="input-group">
-              <span class="input-group-text help-title" ngbPopover="Formato do arquivo de legenda." triggers="click" autoClose="outside" container="body">Formato</span>
+              <button type="button" class="input-group-text help-title" ngbPopover="Formato do arquivo de legenda." triggers="click" autoClose="outside" container="body">Formato</button>
               <select class="form-select"
-                name="format"
+                aria-label="Formato do arquivo" name="format"
                 [(ngModel)]="format"
                 (change)="formatChanged()"
                 [disabled]="addInProgress || subscribeInProgress || downloads.loading">
@@ -314,15 +400,15 @@
           </div>
           <div class="col-12 col-md-6 col-lg-3">
             <div class="input-group">
-              <span class="input-group-text help-title" ngbPopover="Idioma da legenda (você pode digitar qualquer código)." triggers="click" autoClose="outside" container="body">Idioma</span>
+              <button type="button" class="input-group-text help-title" ngbPopover="Idioma da legenda (você pode digitar qualquer código)." triggers="click" autoClose="outside" container="body">Idioma</button>
               <input class="form-control"
                 type="text"
                 list="subtitleLanguageOptions"
-                name="subtitleLanguage"
+                aria-label="Idioma da legenda" name="subtitleLanguage"
                 [(ngModel)]="subtitleLanguage"
                 (change)="subtitleLanguageChanged()"
                 [disabled]="addInProgress || subscribeInProgress || downloads.loading"
-                placeholder="e.g. en, es, zh-Hans">
+                placeholder="Ex.: pt, en, es">
               <datalist id="subtitleLanguageOptions">
                 @for (lang of subtitleLanguages; track lang.id) {
                   <option [value]="lang.id">{{ lang.text }}</option>
@@ -332,9 +418,9 @@
           </div>
           <div class="col-12 col-md-6 col-lg-3">
             <div class="input-group">
-              <span class="input-group-text help-title" ngbPopover="Escolha a origem preferida das legendas." triggers="click" autoClose="outside" container="body">Origem da legenda</span>
+              <button type="button" class="input-group-text help-title" ngbPopover="Escolha a origem preferida das legendas." triggers="click" autoClose="outside" container="body">Origem da legenda</button>
               <select class="form-select"
-                name="subtitleMode"
+                aria-label="Origem da legenda" name="subtitleMode"
                 [(ngModel)]="subtitleMode"
                 (change)="subtitleModeChanged()"
                 [disabled]="addInProgress || subscribeInProgress || downloads.loading">
@@ -349,7 +435,7 @@
             <div class="input-group">
               <span class="input-group-text">Tipo</span>
               <select class="form-select"
-                name="downloadType"
+                aria-label="Tipo de mídia" name="downloadType"
                 [(ngModel)]="downloadType"
                 (change)="downloadTypeChanged()"
                 [disabled]="addInProgress || subscribeInProgress || downloads.loading">
@@ -362,11 +448,56 @@
           <div class="col-md-6">
             <div class="input-group">
               <span class="input-group-text">Formato</span>
-              <input class="form-control" value="JPG" disabled>
+              <input aria-label="Formato da imagem" class="form-control" value="JPG" disabled>
             </div>
           </div>
         }
       </div>
+
+      @if (downloadType === 'video' || downloadType === 'audio') {
+      <section class="media-options-panel mb-3" aria-labelledby="media-options-title">
+        @if (!selectedTranscriptionFile) {
+        <div class="media-options-header">
+          <div>
+            <strong id="media-options-title">Depois de baixar</strong>
+            <div class="form-text">Esta opção vale somente para vídeos obtidos por URL.</div>
+          </div>
+          <div class="form-check form-switch mb-0">
+            <input class="form-check-input" type="checkbox" role="switch" id="checkbox-transcribe"
+              name="transcribe" [(ngModel)]="transcribe" (change)="transcribeChanged()"
+              [disabled]="!transcriptionEnabled() || addInProgress || localTranscriptionInProgress || downloads.loading">
+            <label class="form-check-label" for="checkbox-transcribe">Gerar transcrição do vídeo baixado</label>
+          </div>
+        </div>
+        @if (!transcriptionEnabled()) {
+          <div class="form-text text-warning mt-2">O serviço de transcrição não está disponível.</div>
+        }
+        @if (transcribe) {
+          <div class="input-group mt-3 transcription-language-control">
+            <span class="input-group-text">Idioma</span>
+            <select class="form-select" aria-label="Idioma da transcrição" name="transcriptionLanguage"
+              [(ngModel)]="transcriptionLanguage" (change)="transcriptionLanguageChanged()"
+              [disabled]="!transcriptionEnabled() || addInProgress || localTranscriptionInProgress || downloads.loading">
+              <option value="auto">Detectar automaticamente</option>
+              @for (language of subtitleLanguages; track language.id) {
+                <option [value]="language.id">{{language.text}}</option>
+              }
+            </select>
+          </div>
+          <div class="form-text mt-2">A transcrição será salva em Markdown com metadados YAML.</div>
+        }
+        } @else {
+          <div class="media-options-header">
+            <div>
+              <strong id="media-options-title">Arquivo pronto para transcrever</strong>
+              <div class="form-text">Clique em “Transcrever arquivo” no campo acima para iniciar.</div>
+            </div>
+            <span class="badge text-bg-primary">{{ selectedTranscriptionFile.name }}</span>
+          </div>
+        }
+        <ng-container [ngTemplateOutlet]="transcriptionFeedback" />
+      </section>
+      }
 
       <div class="row mb-3 g-3">
         <div class="col-12 text-start">
@@ -413,27 +544,11 @@
                 }
                 <div class="col-md-6">
                   <div class="input-group">
-                    <span class="input-group-text help-title" ngbPopover="Digite para filtrar pastas existentes ou informe uma nova pasta." triggers="click" autoClose="outside" container="body">Subpasta</span>
+                    <button type="button" class="input-group-text help-title" ngbPopover="Adiciona um prefixo ao nome dos arquivos baixados." triggers="click" autoClose="outside" container="body">Prefixo do nome</button>
                     <input type="text"
                       class="form-control"
                       placeholder="Padrão"
-                      name="folder"
-                      [(ngModel)]="folder"
-                      [ngbTypeahead]="searchFolder"
-                      [editable]="!!downloads.configuration['CREATE_CUSTOM_DIRS']"
-                      (focus)="folderFocus$.next($any($event.target).value)"
-                      (click)="folderClick$.next($any($event.target).value)"
-                      #folderTypeahead="ngbTypeahead"
-                      [disabled]="addInProgress || subscribeInProgress || downloads.loading">
-                  </div>
-                </div>
-                <div class="col-md-6">
-                  <div class="input-group">
-                    <span class="input-group-text help-title" ngbPopover="Add a prefix to downloaded filenames." triggers="click" autoClose="outside" container="body">Custom Name Prefix</span>
-                    <input type="text"
-                      class="form-control"
-                      placeholder="Default"
-                      name="customNamePrefix"
+                      aria-label="Prefixo do nome" name="customNamePrefix"
                       [(ngModel)]="customNamePrefix"
                       [disabled]="addInProgress || subscribeInProgress || downloads.loading">
                   </div>
@@ -445,14 +560,14 @@
                         <input class="form-check-input" type="checkbox" role="switch" id="checkbox-split-chapters"
                           name="splitByChapters" [(ngModel)]="splitByChapters" (change)="splitByChaptersChanged()"
                           [disabled]="addInProgress || subscribeInProgress || downloads.loading">
-                        <label class="form-check-label" for="checkbox-split-chapters">Split by chapters</label>
+                        <label class="form-check-label" for="checkbox-split-chapters">Separar por capítulos</label>
                       </div>
                     </div>
                     @if (splitByChapters) {
                     <div class="col">
                       <div class="input-group">
-                        <span class="input-group-text help-title" ngbPopover="Output template for chapter files." triggers="click" autoClose="outside" container="body">Template</span>
-                        <input type="text" class="form-control" name="chapterTemplate" [(ngModel)]="chapterTemplate"
+                        <button type="button" class="input-group-text help-title" ngbPopover="Modelo do nome dos arquivos de capítulos." triggers="click" autoClose="outside" container="body">Template</button>
+                        <input type="text" class="form-control" aria-label="Modelo dos capítulos" name="chapterTemplate" [(ngModel)]="chapterTemplate"
                           (change)="chapterTemplateChanged()" [disabled]="addInProgress || subscribeInProgress || downloads.loading">
                       </div>
                     </div>
@@ -462,25 +577,25 @@
                 @if (downloadType === 'video' || downloadType === 'audio') {
                 <div class="col-md-6">
                   <div class="input-group">
-                    <span class="input-group-text help-title" ngbPopover="Optional start time (seconds, M:SS, or H:MM:SS). Blank = from start or YouTube &t= in URL." triggers="click" autoClose="outside" container="body">Clip start</span>
+                    <button type="button" class="input-group-text help-title" ngbPopover="Opcional. Use segundos, M:SS ou H:MM:SS. Vazio usa o início ou o tempo indicado no link." triggers="click" autoClose="outside" container="body">Início do trecho</button>
                     <input type="text"
                       class="form-control"
-                      name="clipStart"
+                      aria-label="Início do trecho" name="clipStart"
                       [(ngModel)]="clipStart"
                       (change)="clipStartChanged()"
-                      placeholder="e.g. 2:26"
+                      placeholder="Ex.: 2:26"
                       [disabled]="addInProgress || subscribeInProgress || downloads.loading">
                   </div>
                 </div>
                 <div class="col-md-6">
                   <div class="input-group">
-                    <span class="input-group-text help-title" ngbPopover="Optional end time. Blank = until end of media." triggers="click" autoClose="outside" container="body">Clip end</span>
+                    <button type="button" class="input-group-text help-title" ngbPopover="Opcional. Deixe vazio para salvar até o fim." triggers="click" autoClose="outside" container="body">Fim do trecho</button>
                     <input type="text"
                       class="form-control"
-                      name="clipEnd"
+                      aria-label="Fim do trecho" name="clipEnd"
                       [(ngModel)]="clipEnd"
                       (change)="clipEndChanged()"
-                      placeholder="e.g. 3:24"
+                      placeholder="Ex.: 3:24"
                       [disabled]="addInProgress || subscribeInProgress || downloads.loading">
                   </div>
                 </div>
@@ -490,39 +605,11 @@
               <!-- Behavior -->
               <div class="settings-section-label">Comportamento</div>
               <div class="row g-3">
-                @if (downloadType === 'video' || downloadType === 'audio') {
-                <div class="col-md-6">
-                  <div class="form-check form-switch pt-2">
-                    <input class="form-check-input" type="checkbox" role="switch" id="checkbox-transcribe"
-                      name="transcribe" [(ngModel)]="transcribe" (change)="transcribeChanged()"
-                      [disabled]="!transcriptionEnabled() || addInProgress || subscribeInProgress || downloads.loading">
-                    <label class="form-check-label" for="checkbox-transcribe">
-                      Transcrever e escolher a melhor legenda
-                    </label>
-                    @if (!transcriptionEnabled()) {
-                      <div class="form-text">Configure TRANSCRIPTION_URL no servidor.</div>
-                    }
-                  </div>
-                </div>
                 <div class="col-md-6">
                   <div class="input-group">
-                    <span class="input-group-text">Idioma da transcrição</span>
-                    <select class="form-select" name="transcriptionLanguage"
-                      [(ngModel)]="transcriptionLanguage" (change)="transcriptionLanguageChanged()"
-                      [disabled]="!transcribe || !transcriptionEnabled() || addInProgress || subscribeInProgress || downloads.loading">
-                      <option value="auto">Detectar automaticamente</option>
-                      @for (language of subtitleLanguages; track language.id) {
-                        <option [value]="language.id">{{language.text}}</option>
-                      }
-                    </select>
-                  </div>
-                </div>
-                }
-                <div class="col-md-6">
-                  <div class="input-group">
-                    <span class="input-group-text help-title" ngbPopover="Automatically start downloads when added." triggers="click" autoClose="outside" container="body">Auto Start</span>
+                    <button type="button" class="input-group-text help-title" ngbPopover="Inicia o download assim que o link é adicionado." triggers="click" autoClose="outside" container="body">Iniciar automaticamente</button>
                     <select class="form-select"
-                      name="autoStart"
+                      aria-label="Iniciar automaticamente" name="autoStart"
                       [(ngModel)]="autoStart"
                       (change)="autoStartChanged()"
                       [disabled]="addInProgress || subscribeInProgress || downloads.loading">
@@ -533,12 +620,12 @@
                 </div>
                 <div class="col-md-6">
                   <div class="input-group">
-                    <span class="input-group-text help-title" ngbPopover="Maximum number of items to download from a playlist or channel (0 = no limit)." triggers="click" autoClose="outside" container="body">Items Limit</span>
+                    <button type="button" class="input-group-text help-title" ngbPopover="Máximo de itens por playlist ou canal. Use 0 para não limitar." triggers="click" autoClose="outside" container="body">Limite de itens</button>
                     <input type="number"
                       min="0"
                       class="form-control"
-                      placeholder="Default"
-                      name="playlistItemLimit"
+                      placeholder="Padrão"
+                      aria-label="Limite de itens" name="playlistItemLimit"
                       (keydown)="isNumber($event)"
                       [(ngModel)]="playlistItemLimit"
                       [disabled]="addInProgress || subscribeInProgress || downloads.loading">
@@ -546,11 +633,11 @@
                 </div>
                 <div class="col-md-6">
                   <div class="input-group">
-                    <span class="input-group-text help-title" ngbPopover="How often to poll subscriptions for new videos." triggers="click" autoClose="outside" container="body">Subscription Check (min)</span>
+                    <button type="button" class="input-group-text help-title" ngbPopover="Intervalo entre verificações de novos vídeos." triggers="click" autoClose="outside" container="body">Verificar inscrições (min)</button>
                     <input type="number"
                       min="1"
                       class="form-control"
-                      name="checkIntervalMinutes"
+                      aria-label="Intervalo de verificação" name="checkIntervalMinutes"
                       (keydown)="isNumber($event)"
                       [(ngModel)]="checkIntervalMinutes"
                       (ngModelChange)="checkIntervalChanged()"
@@ -559,10 +646,10 @@
                 </div>
                 <div class="col-md-6">
                   <div class="input-group">
-                    <span class="input-group-text help-title" ngbPopover="In subscriptions, only titles matching this Python-style regex are queued. Empty = all. Case-sensitive; use (?i) in the pattern for case-insensitive." triggers="click" autoClose="outside" container="body">Subscription Title Filter</span>
+                    <button type="button" class="input-group-text help-title" ngbPopover="In subscriptions, only titles matching this Python-style regex are queued. Empty = all. Case-sensitive; use (?i) in the pattern for case-insensitive." triggers="click" autoClose="outside" container="body">Subscription Title Filter</button>
                     <input type="text"
                       class="form-control"
-                      name="titleRegex"
+                      aria-label="Filtro de títulos da inscrição" name="titleRegex"
                       [(ngModel)]="titleRegex"
                       [disabled]="addInProgress || subscribeInProgress || downloads.loading"
                       placeholder="Optional regex">
@@ -574,13 +661,30 @@
                       name="skipSubscriberOnly" [(ngModel)]="skipSubscriberOnly"
                       [disabled]="addInProgress || subscribeInProgress || downloads.loading" />
                     <label class="form-check-label" for="checkbox-skip-subscriber-only">
-                      <span class="help-title" tabindex="0" role="button"
+                      <button type="button" class="help-title" tabindex="0" role="button"
                         ngbPopover="When enabled, subscription checks skip videos marked members-only by yt-dlp (channel Join). Ignored for one-off downloads."
                         triggers="click" autoClose="outside" container="body"
                         (click)="$event.preventDefault(); $event.stopPropagation()"
                         (keydown.enter)="$event.preventDefault(); $event.stopPropagation()"
-                        (keydown.space)="$event.preventDefault(); $event.stopPropagation()">Skip members-only subscription videos</span>
+                        (keydown.space)="$event.preventDefault(); $event.stopPropagation()">Skip members-only subscription videos</button>
                     </label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Rede -->
+              <div class="settings-section-label">Rede</div>
+              <div class="row g-3">
+                <div class="col-12">
+                  <div class="input-group">
+                    <button type="button" class="input-group-text help-title" ngbPopover="Optional HTTP Referer for downloads that require it (e.g. some m3u8 links)." triggers="click" autoClose="outside" container="body">Referer</button>
+                    <input type="text"
+                      class="form-control"
+                      aria-label="Página de origem" name="referer"
+                      [(ngModel)]="referer"
+                      (change)="refererChanged()"
+                      placeholder="https://example.com/"
+                      [disabled]="addInProgress || subscribeInProgress || downloads.loading">
                   </div>
                 </div>
               </div>
@@ -590,14 +694,14 @@
               <div class="row g-3">
                 <div class="col-12" [class.col-md-6]="allowYtdlOptionsOverrides()">
                   <div class="input-group">
-                    <span class="input-group-text help-title" ngbPopover="Choose one or more yt-dlp option presets configured on the server (applied in order)." triggers="click" autoClose="outside" container="body">Option Presets</span>
+                    <button type="button" class="input-group-text help-title" ngbPopover="Choose one or more yt-dlp option presets configured on the server (applied in order)." triggers="click" autoClose="outside" container="body">Option Presets</button>
                     <ng-select
                       class="flex-grow-1"
                       name="ytdlOptionsPresets"
                       [items]="ytdlOptionPresetNames"
                       [multiple]="true"
                       [closeOnSelect]="false"
-                      placeholder="Default"
+                      placeholder="Padrão"
                       [(ngModel)]="ytdlOptionsPresets"
                       (ngModelChange)="ytdlOptionsPresetsChanged()"
                       [disabled]="addInProgress || subscribeInProgress || downloads.loading" />
@@ -606,11 +710,11 @@
                 @if (allowYtdlOptionsOverrides()) {
                 <div class="col-md-6">
                   <div class="input-group">
-                    <span class="input-group-text help-title" ngbPopover="Optional per-download yt-dlp overrides as a JSON object." triggers="click" autoClose="outside" container="body">Custom yt-dlp Options</span>
+                    <button type="button" class="input-group-text help-title" ngbPopover="Optional per-download yt-dlp overrides as a JSON object." triggers="click" autoClose="outside" container="body">Custom yt-dlp Options</button>
                     <input type="text"
                       class="form-control"
                       placeholder='e.g. {"writesubtitles": true}'
-                      name="ytdlOptionsOverrides"
+                      aria-label="Opções personalizadas do yt-dlp em JSON" name="ytdlOptionsOverrides"
                       [(ngModel)]="ytdlOptionsOverrides"
                       (change)="ytdlOptionsOverridesChanged()"
                       [disabled]="addInProgress || subscribeInProgress || downloads.loading">
@@ -691,116 +795,6 @@
           </div>
         </div>
       </div>
-      </div>
-      }
-
-      @if (activeWorkspaceTab === 'transcribe') {
-      <div id="transcription-workspace" role="tabpanel" aria-label="Transcrever"
-        class="transcription-workspace">
-        <div class="transcription-heading">
-          <span class="eyebrow">Whisper local</span>
-          <h1>Transforme áudio em texto</h1>
-          <p>Use um link ou escolha um arquivo deste computador. O resultado é salvo automaticamente na pasta de downloads.</p>
-          <nz-alert nzType="success" nzShowIcon
-            nzMessage="Processamento privado e local"
-            nzDescription="Nenhum áudio é enviado para uma API paga e não há consumo de tokens."></nz-alert>
-        </div>
-
-        <nz-card class="transcription-card mb-4" nzTitle="Vídeo ou áudio online">
-          <label class="form-label" for="transcription-url">URL do conteúdo</label>
-          <div class="transcription-action-row">
-            <input id="transcription-url" nz-input nzSize="large" type="url" autocomplete="off" spellcheck="false"
-              name="transcriptionUrl" [(ngModel)]="addUrl"
-              placeholder="https://www.youtube.com/watch?v=..."
-              [disabled]="addInProgress || downloads.loading">
-            <button nz-button nzType="primary" nzSize="large" type="button" (click)="transcribeOnline()"
-              [nzLoading]="addInProgress"
-              [disabled]="!addUrl || !transcriptionEnabled() || downloads.loading">
-              Transcrever URL
-            </button>
-          </div>
-          <div class="form-text mt-2">Compatível com YouTube e todos os sites suportados pelo yt-dlp.</div>
-        </nz-card>
-
-        <nz-card class="transcription-card mb-4" nzTitle="Arquivo deste computador">
-          <p class="text-body-secondary">Escolha um áudio ou vídeo no navegador de arquivos do Linux.</p>
-          <div class="file-picker-panel">
-            <div class="file-picker-icon" aria-hidden="true"><fa-icon [icon]="faFileAudio" /></div>
-            <div class="file-picker-copy">
-              <strong>{{ selectedTranscriptionFile?.name || 'Escolha o arquivo que deseja transcrever' }}</strong>
-              <span>MP3, MP4, WAV, M4A, WebM, OGG, FLAC, MOV, MKV, AAC ou OPUS</span>
-            </div>
-            <label for="transcription-file" class="ant-btn ant-btn-default ant-btn-lg file-picker-button"
-              [class.ant-btn-disabled]="localTranscriptionInProgress">
-              <fa-icon [icon]="faFolderOpen" />
-              Abrir navegador de arquivos
-            </label>
-            <input id="transcription-file" class="form-control file-picker-native" type="file"
-              accept="audio/*,video/*,.mp3,.mp4,.m4a,.wav,.webm,.ogg,.flac,.mov,.mkv,.aac,.opus"
-              [disabled]="localTranscriptionInProgress"
-              (change)="onTranscriptionFileSelect($event)">
-          </div>
-          <div class="file-actions">
-            @if (selectedTranscriptionFile) {
-              <button nz-button nzSize="large" type="button" (click)="clearTranscriptionFile()"
-                [disabled]="localTranscriptionInProgress">Remover</button>
-            }
-            <button nz-button nzType="primary" nzSize="large" type="button" (click)="transcribeSelectedFile()"
-              [nzLoading]="localTranscriptionInProgress"
-              [disabled]="!selectedTranscriptionFile || !transcriptionEnabled()">
-              Transcrever arquivo
-            </button>
-          </div>
-          @if (localTranscriptionInProgress) {
-            <div class="transcription-progress" role="status" aria-live="polite">
-              <div class="transcription-progress-label">
-                @if (transcriptionProgressPhase === 'uploading') {
-                  <strong>Enviando arquivo</strong>
-                  <span>{{ transcriptionUploadProgress }}%</span>
-                } @else {
-                  <strong>Transcrevendo áudio</strong>
-                  <span>O tempo depende da duração do arquivo</span>
-                }
-              </div>
-              <div class="progress" [class.progress-indeterminate]="transcriptionProgressPhase === 'transcribing'"
-                [attr.aria-label]="transcriptionProgressPhase === 'uploading' ? 'Progresso do envio' : 'Transcrição em andamento'"
-                [attr.aria-valuenow]="transcriptionProgressPhase === 'uploading' ? transcriptionUploadProgress : null"
-                aria-valuemin="0" aria-valuemax="100">
-                <div class="progress-bar" [style.width.%]="transcriptionProgressPhase === 'uploading' ? transcriptionUploadProgress : 35"></div>
-              </div>
-            </div>
-          }
-          @if (transcriptionResultStatus) {
-            <nz-alert class="transcription-result" nzShowIcon
-              [nzType]="transcriptionResultStatus"
-              [nzMessage]="transcriptionResultTitle"
-              [nzDescription]="transcriptionResultMessage"
-              nzCloseable
-              (nzOnClose)="clearTranscriptionResult()">
-            </nz-alert>
-          }
-        </nz-card>
-
-        <div class="row g-3">
-          <div class="col-md-6">
-            <label class="form-label" for="workspace-transcription-language">Idioma</label>
-            <nz-select class="w-100" nzSize="large" id="workspace-transcription-language"
-              name="workspaceTranscriptionLanguage" [(ngModel)]="transcriptionLanguage"
-              (ngModelChange)="transcriptionLanguageChanged()">
-              <nz-option nzValue="auto" nzLabel="Detectar automaticamente"></nz-option>
-              @for (language of subtitleLanguages; track language.id) {
-                <nz-option [nzValue]="language.id" [nzLabel]="language.text"></nz-option>
-              }
-            </nz-select>
-          </div>
-          <div class="col-md-6 d-flex align-items-end">
-            <div class="transcription-output-note">
-              A transcrição será salva em Markdown com metadados YAML.
-            </div>
-          </div>
-        </div>
-      </div>
-      }
     </div>
   </form>
 
@@ -814,9 +808,10 @@
       <div class="modal-content">
         <div class="modal-header">
           <h5 id="batch-import-modal-title" class="modal-title">Importar URLs em lote</h5>
-          <button type="button" class="btn-close" aria-label="Close" (click)="closeBatchImportModal()"></button>
+          <button type="button" class="btn-close" aria-label="Fechar" (click)="closeBatchImportModal()"></button>
         </div>
         <div class="modal-body">
+          <label for="batch-import-textarea" class="form-label">Links para baixar</label>
           <textarea id="batch-import-textarea" [(ngModel)]="batchImportText" class="form-control" rows="6"
           placeholder="Cole uma URL de vídeo por linha"></textarea>
           <div class="mt-2">
@@ -853,17 +848,16 @@
     </div>
   </div>
 
-  @if (activeWorkspaceTab === 'download') {
   <section class="download-dashboard" aria-label="Downloads e inscrições">
   @if (downloads.loading) {
     <div class="alert alert-info" role="alert">
-      Conectando ao servidor...
+      Conectando ao servidor…
     </div>
   }
-  <div class="metube-section-header">Baixando</div>
+  <h2 class="metube-section-header">Downloads em andamento <span class="section-count">{{ activeDownloads + queuedDownloads }}</span></h2>
   <div class="px-2 py-3 border-bottom">
-    <button type="button" class="btn btn-link text-decoration-none px-0 me-4" disabled #queueDelSelected (click)="delSelectedDownloads('queue')"><fa-icon [icon]="faTrashAlt" />&nbsp; Cancel selected</button>
-    <button type="button" class="btn btn-link text-decoration-none px-0 me-4" disabled #queueDownloadSelected (click)="startSelectedDownloads('queue')"><fa-icon [icon]="faDownload" />&nbsp; Download selected</button>
+    <button type="button" class="btn btn-link text-decoration-none px-0 me-4" disabled #queueDelSelected (click)="delSelectedDownloads('queue')"><fa-icon [icon]="faTrashAlt" />&nbsp; Cancelar selecionados</button>
+    <button type="button" class="btn btn-link text-decoration-none px-0 me-4" disabled #queueDownloadSelected (click)="startSelectedDownloads('queue')"><fa-icon [icon]="faDownload" />&nbsp; Baixar selecionados</button>
   </div>
   <div class="overflow-auto">
     <table class="table">
@@ -874,11 +868,12 @@
           </th>
           <th scope="col">Vídeo</th>
           <th scope="col" style="width: 8rem;">Velocidade</th>
-          <th scope="col" style="width: 7rem;">ETA</th>
+          <th scope="col" style="width: 7rem;">Tempo restante</th>
           <th scope="col" style="width: 6rem;"></th>
         </tr>
       </thead>
       <tbody>
+        @if (downloads.queue.size === 0) {<tr><td colspan="6" class="empty-table-state"><strong>Nenhum download em andamento</strong><span>Cole um link acima e escolha Baixar para começar.</span></td></tr>}
         @for (download of downloads.queue | keyvalue: asIsOrder; track download.key) {
           <tr [class.disabled]='download.value.deleting'>
             <td>
@@ -887,7 +882,7 @@
             <td title="{{ download.value.filename }}">
               <div class="d-flex flex-column flex-sm-row align-items-center row-gap-2 column-gap-3">
                 <div class="d-flex align-items-center flex-wrap gap-2">
-                  <span>{{ download.value.title }}</span>
+                  <span>{{ download.value.final_name || download.value.title }}</span>
                   @if (download.value.live_status === 'is_live' && download.value.status !== 'scheduled') {
                     <span class="badge bg-danger">LIVE</span>
                   }
@@ -910,6 +905,9 @@
                   [value]="download.value.status === 'preparing' ? 100 : download.value.percent" class="download-progressbar" />
                 }
               </div>
+              @if (download.value.download_type === 'video' || download.value.download_type === 'audio') {
+                <app-rename-download [item]="download.value" [downloadId]="download.key" />
+              }
             </td>
             <td>{{ download.value.speed | speed }}</td>
             <td>{{ download.value.eta | eta }}</td>
@@ -919,7 +917,7 @@
                   <button type="button" class="btn btn-link" [attr.aria-label]="'Start download for ' + download.value.title" (click)="downloadItemByKey(download.key)"><fa-icon [icon]="faDownload" /></button>
                 }
                 <button type="button" class="btn btn-link" [attr.aria-label]="'Remove ' + download.value.title + ' from queue'" (click)="delDownload('queue', download.key)"><fa-icon [icon]="faTrashAlt" /></button>
-                <a href="{{download.value.url}}" target="_blank" class="btn btn-link" [attr.aria-label]="'Open source URL for ' + download.value.title"><fa-icon [icon]="faExternalLinkAlt" /></a>
+                <a href="{{download.value.url}}" target="_blank" class="btn btn-link" [attr.aria-label]="'Abrir página de origem: ' + download.value.title"><fa-icon [icon]="faExternalLinkAlt" /></a>
               </div>
             </td>
           </tr>
@@ -928,14 +926,14 @@
     </table>
   </div>
 
-  <div class="metube-section-header">Concluídos</div>
+  <h2 class="metube-section-header">Histórico de downloads <span class="section-count">{{ cachedSortedDone.length }}</span></h2>
   <div class="px-2 py-3 border-bottom">
     <button type="button" class="btn btn-link text-decoration-none px-0 me-4" (click)="toggleSortOrder()" ngbTooltip="{{ sortAscending ? 'Oldest first' : 'Newest first' }}"><fa-icon [icon]="sortAscending ? faSortAmountUp : faSortAmountDown" />&nbsp; {{ sortAscending ? 'Oldest first' : 'Newest first' }}</button>
-    <button type="button" class="btn btn-link text-decoration-none px-0 me-4" disabled #doneDelSelected (click)="delSelectedDownloads('done')"><fa-icon [icon]="faTrashAlt" />&nbsp; Clear selected</button>
-    <button type="button" class="btn btn-link text-decoration-none px-0 me-4" [disabled]="!hasCompletedDone" (click)="clearCompletedDownloads()"><fa-icon [icon]="faCheckCircle" />&nbsp; Clear completed</button>
-    <button type="button" class="btn btn-link text-decoration-none px-0 me-4" [disabled]="!hasFailedDone" (click)="clearFailedDownloads()"><fa-icon [icon]="faTimesCircle" />&nbsp; Clear failed</button>
-    <button type="button" class="btn btn-link text-decoration-none px-0 me-4" [disabled]="!hasFailedDone" (click)="retryFailedDownloads()"><fa-icon [icon]="faRedoAlt" />&nbsp; Retry failed</button>
-    <button type="button" class="btn btn-link text-decoration-none px-0 me-4" disabled #doneDownloadSelected (click)="downloadSelectedFiles()"><fa-icon [icon]="faDownload" />&nbsp; Download Selected</button>
+    <button type="button" class="btn btn-link text-decoration-none px-0 me-4" disabled #doneDelSelected (click)="delSelectedDownloads('done')"><fa-icon [icon]="faTrashAlt" />&nbsp; Remover selecionados</button>
+    <button type="button" class="btn btn-link text-decoration-none px-0 me-4" [disabled]="!hasCompletedDone" (click)="clearCompletedDownloads()"><fa-icon [icon]="faCheckCircle" />&nbsp; Limpar concluídos</button>
+    <button type="button" class="btn btn-link text-decoration-none px-0 me-4" [disabled]="!hasFailedDone" (click)="clearFailedDownloads()"><fa-icon [icon]="faTimesCircle" />&nbsp; Limpar falhas</button>
+    <button type="button" class="btn btn-link text-decoration-none px-0 me-4" [disabled]="!hasFailedDone" (click)="retryFailedDownloads()"><fa-icon [icon]="faRedoAlt" />&nbsp; Tentar falhas novamente</button>
+    <button type="button" class="btn btn-link text-decoration-none px-0 me-4" disabled #doneDownloadSelected (click)="downloadSelectedFiles()"><fa-icon [icon]="faDownload" />&nbsp; Baixar selecionados</button>
   </div>
   <div class="overflow-auto">
     <table class="table">
@@ -946,14 +944,12 @@
           </th>
           <th scope="col">Vídeo</th>
           <th scope="col">Tipo</th>
-          <th scope="col">Qualidade</th>
-          <th scope="col">Codec / Formato</th>
           <th scope="col">Tamanho</th>
-          <th scope="col">Baixado em</th>
           <th scope="col" style="width: 8rem;"></th>
         </tr>
       </thead>
       <tbody>
+        @if (cachedSortedDone.length === 0) {<tr><td colspan="5" class="empty-table-state"><strong>Seu histórico aparecerá aqui</strong><span>Depois de baixar, você pode abrir o arquivo ou tentar novamente se houver uma falha.</span></td></tr>}
         @for (entry of cachedSortedDone; track entry[0]) {
           <tr [class.disabled]='entry[1].deleting'>
             <td>
@@ -967,21 +963,21 @@
                 @if (entry[1].status === 'error') {
                   <button type="button" class="btn btn-link p-0"
                     (click)="toggleErrorDetail(entry[0])"
-                    [attr.aria-label]="'Toggle error details for ' + entry[1].title"
+                    [attr.aria-label]="'Ver detalhes da falha em ' + entry[1].title"
                     [attr.aria-expanded]="isErrorExpanded(entry[0])">
                     <fa-icon [icon]="faTimesCircle" class="text-danger" />
                   </button>
                 }
               </div>
               <span ngbTooltip="{{buildResultItemTooltip(entry[1])}}">@if (!!entry[1].filename) {
-                <a href="{{buildDownloadLink(entry[1])}}" target="_blank">{{ entry[1].title }}</a>
+                <a href="#" (click)="openFileVlc(entry[0], $event)" [attr.aria-label]="'Abrir arquivo no VLC'">{{ entry[1].final_name || entry[1].title }}</a>
               } @else {
                 @if (entry[1].status === 'error') {
                   <button type="button" class="btn btn-link p-0 text-start align-baseline" (click)="toggleErrorDetail(entry[0])">
                     {{entry[1].title}}
                     @if (!isErrorExpanded(entry[0])) {
                       <small class="text-danger ms-2">
-                        <fa-icon [icon]="faChevronRight" size="xs" class="me-1" />Click for details
+                        <fa-icon [icon]="faChevronRight" size="xs" class="me-1" />Ver detalhes da falha
                       </small>
                     }
                   </button>
@@ -1002,22 +998,23 @@
                 </span>
               }
               @if (entry[1].status === 'error' && isErrorExpanded(entry[0])) {
-                <div class="alert alert-danger py-2 px-3 mt-2 mb-0 small" style="border-left: 4px solid var(--bs-danger);">
+                <div class="alert alert-danger py-2 px-3 mt-2 mb-0 small" >
                   <div class="d-flex justify-content-between align-items-start">
                     <div class="flex-grow-1">
+                      <p class="mb-2">Tente baixar novamente ou abra a página de origem para obter um novo link.</p>
                       @if (entry[1].msg) {
-                        <div class="mb-1"><strong>Message:</strong> {{entry[1].msg}}</div>
+                        <div class="mb-1"><strong>Mensagem:</strong> {{entry[1].msg}}</div>
                       }
-                      @if (entry[1].error) {
-                        <div class="mb-1"><strong>Error:</strong> {{entry[1].error}}</div>
+                      @if (entry[1].error && entry[1].error !== entry[1].msg) {
+                        <div class="mb-1"><strong>Detalhe:</strong> {{entry[1].error}}</div>
                       }
-                      <div class="text-muted" style="word-break: break-all;"><strong>URL:</strong> {{entry[1].url}}</div>
+                      <div class="text-muted" style="word-break: break-all;"><strong>Link:</strong> {{entry[1].url}}</div>
                     </div>
                     <button type="button" class="btn btn-sm btn-outline-danger ms-2 flex-shrink-0"
                       (click)="copyErrorMessage(entry[0], entry[1]); $event.stopPropagation()"
-                      ngbTooltip="Copy error details to clipboard">
+                      ngbTooltip="Copiar detalhes da falha">
                       @if (lastCopiedErrorId === entry[0]) {
-                        <span class="text-success">Copied!</span>
+                        <span class="text-success">Copiado!</span>
                       } @else {
                         <fa-icon [icon]="faCopy" />
                       }
@@ -1025,39 +1022,42 @@
                   </div>
                 </div>
               }
+              @if (entry[1].download_type === 'video' || entry[1].download_type === 'audio') {
+                <div><app-rename-download [item]="entry[1]" [downloadId]="entry[0]" /></div>
+              }
+              @if (entry[1].rename_error) {<p class="text-warning small mt-2 mb-0" role="status">{{ entry[1].rename_error }}</p>}
             </td>
             <td class="text-nowrap">
               {{ downloadTypeLabel(entry[1]) }}
-            </td>
-            <td class="text-nowrap">
-              {{ formatQualityLabel(entry[1]) }}
-            </td>
-            <td class="text-nowrap">
-              {{ formatCodecLabel(entry[1]) }}
             </td>
             <td>
               @if (entry[1].size) {
                 <span>{{ entry[1].size | fileSize }}</span>
               }
             </td>
-            <td class="text-nowrap">
-              @if (entry[1].timestamp) {
-                <span>{{ entry[1].timestamp / 1000000 | date:'yyyy-MM-dd HH:mm' }}</span>
-              }
-            </td>
             <td>
               <div class="d-flex">
                 @if (entry[1].status === 'error') {
-                  <button type="button" class="btn btn-link" [attr.aria-label]="'Retry download for ' + entry[1].title" (click)="retryDownload(entry[0], entry[1])"><fa-icon [icon]="faRedoAlt" /></button>
+                  <button type="button" class="btn btn-link" [attr.aria-label]="'Tentar baixar novamente: ' + entry[1].title" (click)="retryDownload(entry[0], entry[1])"><fa-icon [icon]="faRedoAlt" /></button>
                 }
                 @if (entry[1].filename) {
-                  <a href="{{buildDownloadLink(entry[1])}}" download class="btn btn-link" [attr.aria-label]="'Download result file for ' + entry[1].title"><fa-icon [icon]="faDownload" /></a>
+                  <a href="{{buildDownloadLink(entry[1])}}" download class="btn btn-link" [attr.aria-label]="'Baixar arquivo: ' + entry[1].title"><fa-icon [icon]="faDownload" /></a>
                 }
                 @if (entry[1].filename && canShareDownloads()) {
-                  <button type="button" class="btn btn-link" [attr.aria-label]="'Share result file for ' + entry[1].title" (click)="shareDownload(entry[1])"><fa-icon [icon]="faShareNodes" /></button>
+                  <button type="button" class="btn btn-link" [attr.aria-label]="'Compartilhar arquivo: ' + entry[1].title" (click)="shareDownload(entry[1])"><fa-icon [icon]="faShareNodes" /></button>
                 }
-                <a href="{{entry[1].url}}" target="_blank" class="btn btn-link" [attr.aria-label]="'Open source URL for ' + entry[1].title"><fa-icon [icon]="faExternalLinkAlt" /></a>
-                <button type="button" class="btn btn-link" [attr.aria-label]="'Delete completed item ' + entry[1].title" (click)="delDownload('done', entry[0])"><fa-icon [icon]="faTrashAlt" /></button>
+                <a href="{{entry[1].url}}" target="_blank" class="btn btn-link" [attr.aria-label]="'Abrir página de origem: ' + entry[1].title"><fa-icon [icon]="faExternalLinkAlt" /></a>
+                @if (entry[1].filename) {
+                  <select aria-label="Converter para o formato" #formatSelect class="form-select form-select-sm d-inline-block w-auto me-1">
+                    <option value="mp4">mp4</option>
+                    <option value="mp3">mp3</option>
+                    <option value="mkv">mkv</option>
+                    <option value="wav">wav</option>
+                  </select>
+                  <button type="button" class="btn btn-link" [attr.aria-label]="'Converter formato de ' + entry[1].title" (click)="convertFormat(entry[0], formatSelect.value)"><fa-icon [icon]="faFileExport" /></button>
+                  <button type="button" class="btn btn-link" [attr.aria-label]="'Abrir pasta de ' + entry[1].title" (click)="openFolder(entry[0])"><fa-icon [icon]="faFolderOpen" /></button>
+                }
+                <button type="button" class="btn btn-link" [attr.aria-label]="'Remover item do histórico: ' + entry[1].title" (click)="delDownload('done', entry[0])"><fa-icon [icon]="faTrashAlt" /></button>
               </div>
             </td>
           </tr>
@@ -1068,22 +1068,19 @@
               <td>
                 <div style="padding-left: 2rem;">
               <fa-icon [icon]="faCheckCircle" class="text-success me-2" />
-              <a href="{{buildChapterDownloadLink(entry[1], chapterFile.filename)}}" target="_blank" [attr.aria-label]="'Open chapter file ' + getChapterFileName(chapterFile.filename)">{{
+              <a href="{{buildChapterDownloadLink(entry[1], chapterFile.filename)}}" target="_blank" [attr.aria-label]="'Abrir capítulo: ' + getChapterFileName(chapterFile.filename)">{{
                 getChapterFileName(chapterFile.filename) }}</a>
             </div>
           </td>
-          <td></td>
-          <td></td>
           <td></td>
           <td>
             @if (chapterFile.size) {
             <span>{{ chapterFile.size | fileSize }}</span>
             }
           </td>
-          <td></td>
           <td>
             <div class="d-flex">
-              <a href="{{buildChapterDownloadLink(entry[1], chapterFile.filename)}}" download [attr.aria-label]="'Download chapter file ' + getChapterFileName(chapterFile.filename)"
+              <a href="{{buildChapterDownloadLink(entry[1], chapterFile.filename)}}" download [attr.aria-label]="'Baixar capítulo: ' + getChapterFileName(chapterFile.filename)"
                 class="btn btn-link"><fa-icon [icon]="faDownload" /></a>
             </div>
           </td>
@@ -1095,34 +1092,34 @@
     </table>
   </div>
 
-  <div class="metube-section-header">Inscrições</div>
+  <h2 class="metube-section-header">Inscrições <span class="section-count">{{ cachedSubs.length }}</span></h2>
   <div class="px-2 py-3 border-bottom">
     @if (checkingAllSubscriptions) {
       <button type="button" class="btn btn-link text-decoration-none px-0 me-4" disabled>
-        <span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>Check all now
+        <span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>Verificar todas
       </button>
     } @else {
       <button type="button" class="btn btn-link text-decoration-none px-0 me-4"
         (click)="checkAllSubscriptions()"
         [disabled]="downloads.loading || cachedSubs.length === 0 || checkingSelectedSubscriptions">
-        <fa-icon [icon]="faRedoAlt" />&nbsp; Check all now
+        <fa-icon [icon]="faRedoAlt" />&nbsp; Verificar todas
       </button>
     }
     @if (checkingSelectedSubscriptions) {
       <button type="button" class="btn btn-link text-decoration-none px-0 me-4" disabled>
-        <span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>Check selected
+        <span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>Verificar selecionadas
       </button>
     } @else {
       <button type="button" class="btn btn-link text-decoration-none px-0 me-4"
         (click)="checkSelectedSubscriptions()"
         [disabled]="downloads.loading || selectedSubscriptionIds.size === 0 || checkingAllSubscriptions">
-        <fa-icon [icon]="faRedoAlt" />&nbsp; Check selected
+        <fa-icon [icon]="faRedoAlt" />&nbsp; Verificar selecionadas
       </button>
     }
     <button type="button" class="btn btn-link text-decoration-none px-0 me-4"
       (click)="deleteSelectedSubscriptions()"
       [disabled]="downloads.loading || selectedSubscriptionIds.size === 0">
-      <fa-icon [icon]="faTrashAlt" />&nbsp; Delete selected
+      <fa-icon [icon]="faTrashAlt" />&nbsp; Remover selecionadas
     </button>
   </div>
   <div class="overflow-auto">
@@ -1134,18 +1131,19 @@
               [checked]="allSubsSelected()"
               (change)="toggleSubMaster($event)"
               [disabled]="downloads.loading || cachedSubs.length === 0"
-              aria-label="Select all subscriptions" />
+              aria-label="Selecionar todas as inscrições" />
           </th>
-          <th scope="col">Name</th>
-          <th scope="col">URL</th>
-          <th scope="col" class="text-nowrap"><span class="help-title" ngbPopover="Subscriptions only — which new video titles to queue when this feed is checked. Does not affect manual downloads." triggers="click" autoClose="outside" container="body">Filter</span></th>
-          <th scope="col" class="text-nowrap">Interval (min)</th>
-          <th scope="col" class="text-nowrap">Last checked</th>
-          <th scope="col">Status</th>
+          <th scope="col">Nome</th>
+          <th scope="col">Link</th>
+          <th scope="col" class="text-nowrap"><button type="button" class="help-title" tabindex="0" ngbPopover="Subscriptions only — which new video titles to queue when this feed is checked. Does not affect manual downloads." triggers="click" autoClose="outside" container="body">Filtro</button></th>
+          <th scope="col" class="text-nowrap">Intervalo (min)</th>
+          <th scope="col" class="text-nowrap">Última verificação</th>
+          <th scope="col">Estado</th>
           <th scope="col" style="width: 8rem;"></th>
         </tr>
       </thead>
       <tbody>
+        @if (cachedSubs.length === 0) {<tr><td colspan="8" class="empty-table-state"><strong>Nenhuma inscrição cadastrada</strong><span>Use as opções avançadas para acompanhar um canal ou playlist.</span></td></tr>}
         @for (entry of cachedSubs; track entry[0]) {
           <tr>
             <td>
@@ -1153,7 +1151,7 @@
                 [checked]="isSubSelected(entry[0])"
                 (change)="toggleSubSelected(entry[0])"
                 [disabled]="downloads.loading"
-                [attr.aria-label]="'Select subscription ' + entry[1].name" />
+                [attr.aria-label]="'Selecionar inscrição: ' + entry[1].name" />
             </td>
             <td>
               @if (editingNameId === entry[0]) {
@@ -1164,13 +1162,13 @@
                     [(ngModel)]="nameEditDraft"
                     [maxlength]="subscriptionNameMaxLength"
                     [disabled]="downloads.loading"
-                    [attr.aria-label]="'Subscription name for ' + entry[1].name" />
+                    [attr.aria-label]="'Nome da inscrição: ' + entry[1].name" />
                   <button type="button" class="btn btn-sm btn-outline-secondary"
                     (click)="saveName(entry[0])"
-                    [disabled]="downloads.loading">Save</button>
+                    [disabled]="downloads.loading">Salvar</button>
                   <button type="button" class="btn btn-sm btn-outline-secondary"
                     (click)="cancelEditName()"
-                    [disabled]="downloads.loading">Cancel</button>
+                    [disabled]="downloads.loading">Cancelar</button>
                 </div>
               } @else {
                 <div class="d-flex flex-wrap gap-1 align-items-center">
@@ -1178,7 +1176,7 @@
                   <button type="button" class="btn btn-link btn-sm p-0"
                     (click)="beginEditName(entry[0], entry[1].name)"
                     [disabled]="downloads.loading"
-                    ngbTooltip="Rename this subscription (display name only; does not affect the download folder)">Edit</button>
+                    ngbTooltip="Renomear inscrição. O nome da pasta não será alterado.">Editar</button>
                 </div>
               }
             </td>
@@ -1188,15 +1186,15 @@
                 <div class="d-flex flex-wrap gap-1 align-items-center">
                   <input type="text"
                     class="form-control form-control-sm flex-grow-1"
-                    [name]="'subTitleRegex' + entry[0]"
+                    [attr.aria-label]="'Filtro de títulos para ' + entry[1].name" [name]="'subTitleRegex' + entry[0]"
                     [(ngModel)]="titleRegexEditDraft"
                     [disabled]="downloads.loading" />
                   <button type="button" class="btn btn-sm btn-outline-secondary"
                     (click)="saveTitleRegex(entry[0])"
-                    [disabled]="downloads.loading">Save</button>
+                    [disabled]="downloads.loading">Salvar</button>
                   <button type="button" class="btn btn-sm btn-outline-secondary"
                     (click)="cancelEditTitleRegex()"
-                    [disabled]="downloads.loading">Cancel</button>
+                    [disabled]="downloads.loading">Cancelar</button>
                 </div>
               } @else {
                 <div class="d-flex flex-wrap gap-1 align-items-center">
@@ -1205,7 +1203,7 @@
                   <button type="button" class="btn btn-link btn-sm p-0"
                     (click)="beginEditTitleRegex(entry[0], entry[1].title_regex)"
                     [disabled]="downloads.loading"
-                    ngbTooltip="Edit subscription title filter (subscriptions only; not for one-off downloads)">Edit</button>
+                    ngbTooltip="Editar o filtro de títulos desta inscrição.">Editar</button>
                 </div>
               }
             </td>
@@ -1221,9 +1219,9 @@
               @if (entry[1].error) {
                 <span class="text-danger small">{{ entry[1].error }}</span>
               } @else if (entry[1].enabled) {
-                <span class="text-success">Active</span>
+                <span class="text-success">Ativa</span>
               } @else {
-                <span class="text-secondary">Paused</span>
+                <span class="text-secondary">Pausada</span>
               }
             </td>
             <td>
@@ -1231,15 +1229,15 @@
                 @if (isSubscriptionChecking(entry[0])) {
                   <button type="button" class="btn btn-link btn-sm p-0 me-2"
                     disabled
-                    [attr.aria-label]="'Checking ' + entry[1].name"
-                    ngbTooltip="Checking now">
+                    [attr.aria-label]="'Verificando: ' + entry[1].name"
+                    ngbTooltip="Verificando…">
                     <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
                   </button>
                 } @else {
                   <button type="button" class="btn btn-link btn-sm p-0 me-2"
                     (click)="checkSubscriptionNow(entry[0])"
                     [disabled]="downloads.loading"
-                    [attr.aria-label]="'Check now ' + entry[1].name"
+                    [attr.aria-label]="'Verificar agora: ' + entry[1].name"
                     ngbTooltip="Check now">
                     <fa-icon [icon]="faRedoAlt" />
                   </button>
@@ -1247,7 +1245,7 @@
                 <button type="button" class="btn btn-link btn-sm p-0 me-2"
                   (click)="toggleSubscriptionEnabled(entry[1])"
                   [disabled]="downloads.loading"
-                  [attr.aria-label]="(entry[1].enabled ? 'Pause ' : 'Resume ') + entry[1].name"
+                  [attr.aria-label]="(entry[1].enabled ? 'Pausar: ' : 'Retomar: ') + entry[1].name"
                   [ngbTooltip]="entry[1].enabled ? 'Pause' : 'Resume'">
                   @if (entry[1].enabled) {
                     <fa-icon [icon]="faPause" />
@@ -1258,7 +1256,7 @@
                 <button type="button" class="btn btn-link btn-sm p-0 text-danger"
                   (click)="deleteSubscription(entry[0])"
                   [disabled]="downloads.loading"
-                  [attr.aria-label]="'Delete subscription ' + entry[1].name">
+                  [attr.aria-label]="'Remover inscrição: ' + entry[1].name">
                   <fa-icon [icon]="faTrashAlt" />
                 </button>
               </div>
@@ -1269,7 +1267,6 @@
     </table>
   </div>
   </section>
-  }
 </main><!-- /.container -->
 
 <footer class="footer navbar-dark bg-dark py-3 mt-5">
@@ -1279,6 +1276,15 @@
         <div class="version-item">
           <span class="version-label">yt-dlp</span>
           <span class="version-value">{{ytDlpVersion}}</span>
+          @if (ytDlpUpdate?.status === 'available') {
+            <span class="version-value">Atualização disponível: {{ytDlpUpdate?.latest}}</span>
+          } @else if (ytDlpUpdate?.status === 'installing') {
+            <span class="version-value">Instalando atualização {{ytDlpUpdate?.latest}}</span>
+          } @else if (ytDlpUpdate?.status === 'waiting') {
+            <span class="version-value">Atualização pronta; aguardando conclusão dos trabalhos</span>
+          } @else if (ytDlpUpdate?.status === 'error') {
+            <span class="version-value">Não foi possível verificar ou instalar atualizações</span>
+          }
         </div>
         <div class="version-separator"></div>
         <div class="version-item">

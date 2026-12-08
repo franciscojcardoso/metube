@@ -86,6 +86,11 @@ def get_format(download_type: str, codec: str, format: str, quality: str) -> str
         if format == "ios":
             return f"bestvideo[vcodec~='^((he|a)vc|h26[45])']{vres}+bestaudio[acodec=aac]/bestvideo[vcodec~='^((he|a)vc|h26[45])']{vres}+bestaudio{afmt}/bestvideo{vcombo}+bestaudio{afmt}/best{vcombo}"
 
+        if codec == "auto":
+            # Prefer widely supported H.264 and AAC when the source offers them.
+            # Keep the original fallback for sources without compatible streams.
+            h264 = CODEC_FILTER_MAP["h264"]
+            return f"bestvideo{h264}{vcombo}+bestaudio[ext=m4a]/bestvideo{h264}{vcombo}+bestaudio{afmt}/best{h264}{vcombo}/bestvideo{vcombo}+bestaudio{afmt}/best{vcombo}"
         if codec_filter:
             return f"bestvideo{codec_filter}{vcombo}+bestaudio{afmt}/bestvideo{vcombo}+bestaudio{afmt}/best{vcombo}"
         return f"bestvideo{vcombo}+bestaudio{afmt}/best{vcombo}"

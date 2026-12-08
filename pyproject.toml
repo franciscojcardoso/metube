@@ -10,6 +10,7 @@ dependencies = [
     "mutagen",
     "curl-cffi",
     "watchfiles",
+    "secretstorage>=3.5.0",
 ]
 
 [dependency-groups]

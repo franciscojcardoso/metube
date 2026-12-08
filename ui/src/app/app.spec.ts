@@ -20,6 +20,7 @@ class DownloadsServiceStub {
   ytdlOptionsChanged = new Subject<Record<string, unknown>>();
   updated = new Subject<void>();
   retryCalls: string[] = [];
+  uploadCalls: { file: File; transcribe: boolean; language: string; folder: string }[] = [];
   transcriptionEvents = new Subject<unknown>();
 
   getCookieStatus() {
@@ -63,7 +64,8 @@ class DownloadsServiceStub {
     return of({ status: 'ok' });
   }
 
-  transcribeUpload() {
+  uploadMedia(file: File, transcribe: boolean, language: string, folder: string) {
+    this.uploadCalls.push({ file, transcribe, language, folder });
     return this.transcriptionEvents.asObservable();
   }
 
@@ -359,26 +361,22 @@ describe('App', () => {
     errorSpy.mockRestore();
   });
 
-  it('shows an enabled native file picker when the transcription tab is clicked', () => {
+  it('uses one field for URL or file and requires an explicit file action', () => {
+    downloads.configuration['TRANSCRIPTION_ENABLED'] = true;
     const fixture = TestBed.createComponent(App);
     const app = fixture.componentInstance;
     fixture.detectChanges();
 
     const root = fixture.nativeElement as HTMLElement;
-    const transcriptionTab = [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-      .find((tab) => tab.textContent?.includes('Transcrever'));
-    expect(transcriptionTab).not.toBeUndefined();
-    transcriptionTab?.click();
-    fixture.detectChanges();
-
-    const workspace = root.querySelector('.transcription-workspace');
-    const fileInput = workspace?.querySelector<HTMLInputElement>('input[type="file"]');
-    const pickerLabel = workspace?.querySelector<HTMLLabelElement>('label[for="transcription-file"]');
-    expect(app.activeWorkspaceTab).toBe('transcribe');
+    const workspace = root.querySelector('.media-options-panel');
+    const fileInput = root.querySelector<HTMLInputElement>('#transcription-file');
+    const pickerLabel = root.querySelector<HTMLLabelElement>('label[for="transcription-file"]');
+    const transcriptionSwitch = workspace?.querySelector<HTMLInputElement>('#checkbox-transcribe');
+    expect(root.querySelectorAll('[role="tab"]').length).toBe(0);
     expect(workspace).not.toBeNull();
-    expect(root.querySelector('#download-workspace')).toBeNull();
-    expect(workspace?.textContent).toContain('Arquivo deste computador');
-    expect(pickerLabel?.textContent).toContain('Abrir navegador de arquivos');
+    expect(workspace?.textContent).toContain('Depois de baixar');
+    expect(pickerLabel?.textContent).toContain('Selecionar arquivo');
+    expect(transcriptionSwitch?.checked).toBe(false);
     expect(fileInput).not.toBeNull();
     expect(fileInput?.disabled).toBe(false);
     expect(fileInput?.id).toBe('transcription-file');
@@ -393,19 +391,24 @@ describe('App', () => {
     fixture.detectChanges();
 
     expect(app.selectedTranscriptionFile).toBe(media);
-    expect(workspace?.textContent).toContain('entrevista.mp3');
-    expect(workspace?.textContent).toContain('Transcrever arquivo');
+    expect(downloads.uploadCalls).toEqual([]);
+    expect(root.querySelector<HTMLInputElement>('input[readonly]')?.value).toBe('entrevista.mp3');
+    expect(root.textContent).toContain('Transcrever arquivo');
+
+    app.uploadSelectedFile();
+    expect(downloads.uploadCalls).toEqual([{ file: media, transcribe: true, language: 'auto', folder: '' }]);
   });
 
   it('shows measured upload progress followed by a labelled transcription phase', () => {
     downloads.configuration['TRANSCRIPTION_ENABLED'] = true;
     const fixture = TestBed.createComponent(App);
     const app = fixture.componentInstance;
-    app.activeWorkspaceTab = 'transcribe';
+    app.transcribe = true;
     app.selectedTranscriptionFile = new File(['audio'], 'entrevista.mp3', { type: 'audio/mpeg' });
+    app.transcriptionEstimatedSeconds = 120;
     fixture.detectChanges();
 
-    app.transcribeSelectedFile();
+    app.uploadSelectedFile();
     downloads.transcriptionEvents.next({ type: HttpEventType.UploadProgress, loaded: 40, total: 100 });
     fixture.detectChanges();
 
@@ -417,7 +420,8 @@ describe('App', () => {
     fixture.detectChanges();
     progress = fixture.nativeElement.querySelector('.transcription-progress') as HTMLElement;
     expect(progress.textContent).toContain('Transcrevendo áudio');
-    expect(progress.querySelector('.progress')?.classList.contains('progress-indeterminate')).toBe(true);
+    expect(progress.textContent).toContain('Restante estimado: 2:00');
+    expect(progress.querySelector('.progress')?.classList.contains('progress-indeterminate')).toBe(false);
 
     downloads.transcriptionEvents.next(new HttpResponse({
       body: { status: 'ok', result: { markdown: '/downloads/entrevista.md' } },
@@ -431,15 +435,36 @@ describe('App', () => {
     expect(result.textContent).toContain('/downloads/entrevista.md');
   });
 
+  it('always transcribes a selected media file even when URL transcription is off', () => {
+    downloads.configuration['TRANSCRIPTION_ENABLED'] = true;
+    const fixture = TestBed.createComponent(App);
+    const app = fixture.componentInstance;
+    app.transcribe = false;
+    app.selectedTranscriptionFile = new File(['video'], 'aula.mp4', { type: 'video/mp4' });
+    fixture.detectChanges();
+
+    app.uploadSelectedFile();
+    downloads.transcriptionEvents.next(new HttpResponse({
+      body: { status: 'ok', filename: 'aula.mp4', transcribed: true, result: { markdown: 'aula.md' } },
+    }));
+    downloads.transcriptionEvents.complete();
+    fixture.detectChanges();
+
+    const result = fixture.nativeElement.querySelector('.transcription-result') as HTMLElement;
+    expect(downloads.uploadCalls[0].transcribe).toBe(true);
+    expect(result.textContent).toContain('Transcrição concluída');
+    expect(result.textContent).toContain('aula.md');
+  });
+
   it('keeps a visible error message after transcription fails', () => {
     downloads.configuration['TRANSCRIPTION_ENABLED'] = true;
     const fixture = TestBed.createComponent(App);
     const app = fixture.componentInstance;
-    app.activeWorkspaceTab = 'transcribe';
+    app.transcribe = true;
     app.selectedTranscriptionFile = new File(['audio'], 'falha.mp3', { type: 'audio/mpeg' });
     fixture.detectChanges();
 
-    app.transcribeSelectedFile();
+    app.uploadSelectedFile();
     downloads.transcriptionEvents.next(new HttpResponse({
       body: { status: 'error', msg: 'O servidor de transcrição não respondeu.' },
     }));
@@ -454,12 +479,28 @@ describe('App', () => {
 
   it('describes Markdown as the only transcription output', () => {
     const fixture = TestBed.createComponent(App);
-    fixture.componentInstance.activeWorkspaceTab = 'transcribe';
+    fixture.componentInstance.transcribe = true;
     fixture.detectChanges();
-    const workspace = fixture.nativeElement.querySelector('.transcription-workspace') as HTMLElement;
+    const workspace = fixture.nativeElement.querySelector('.media-options-panel') as HTMLElement;
     expect(workspace.textContent).toContain('Markdown com metadados YAML');
     expect(workspace.textContent).not.toContain('SRT');
     expect(workspace.textContent).not.toContain('TXT');
     expect(workspace.textContent).not.toContain('JSON');
+  });
+});
+
+// The task chooser preserves each workflow and never submits a selected file implicitly.
+describe('MeTube task routing', () => {
+  it('keeps the selected task in the URL without dropping launch parameters', () => {
+    const old = window.location.href;
+    window.history.replaceState(null, '', '?launch=123');
+    try {
+      // Routing is tested through the prototype because this action does not depend on services.
+      const scope = { localTranscriptionInProgress: false, addInProgress: false, workspaceMode: 'download', clearTranscriptionFile: vi.fn() };
+      App.prototype.selectWorkspace.call(scope as unknown as App, 'merge');
+      expect(scope.workspaceMode).toBe('merge');
+      expect(new URLSearchParams(window.location.search).get('task')).toBe('merge');
+      expect(new URLSearchParams(window.location.search).get('launch')).toBe('123');
+    } finally { window.history.replaceState(null, '', old); }
   });
 });

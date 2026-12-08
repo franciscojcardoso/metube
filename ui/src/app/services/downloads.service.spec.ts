@@ -117,6 +117,20 @@ describe('DownloadsService', () => {
     req.flush({ presets: ['Preset A'] });
   });
 
+  it('uploadMedia() sends the optional transcription choice with the file', () => {
+    const file = new File(['video'], 'aula.mp4', { type: 'video/mp4' });
+    service.uploadMedia(file, false, 'auto', 'Aulas').subscribe();
+
+    const req = httpMock.expectOne('transcribe-upload');
+    const body = req.request.body as FormData;
+    expect(req.request.method).toBe('POST');
+    expect(body.get('transcribe')).toBe('false');
+    expect(body.get('language')).toBe('auto');
+    expect(body.get('folder')).toBe('Aulas');
+    expect((body.get('file') as File).name).toBe('aula.mp4');
+    req.flush({ status: 'ok', filename: 'aula.mp4', transcribed: false });
+  });
+
   it('retry() posts the failed download id', () => {
     service.retry('https://example.com/v').subscribe();
     const req = httpMock.expectOne('retry');

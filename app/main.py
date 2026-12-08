@@ -6,7 +6,7 @@ import sys
 import asyncio
 from datetime import datetime, timedelta
 from pathlib import Path
-from aiohttp import web
+from aiohttp import ClientSession, ClientTimeout, web
 from aiohttp.web import GracefulExit
 from aiohttp.log import access_logger
 import ssl
@@ -15,6 +15,8 @@ import socketio
 import logging
 import json
 import pathlib
+import shutil
+import tempfile
 import re
 import time
 from types import SimpleNamespace
@@ -22,6 +24,7 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 from watchfiles import DefaultFilter, Change, awatch
 
 import bg_tasks
+from media_merge import register_merge_routes
 from ytdl import DownloadQueueNotifier, DownloadQueue, Download, _sanitize_path_component
 from subscriptions import SubscriptionManager, SubscriptionNotifier, SubscriptionInfo, coerce_optional_bool
 from yt_dlp.version import __version__ as yt_dlp_version
@@ -30,6 +33,8 @@ log = logging.getLogger('main')
 
 _NIGHTLY_TIME_RE = re.compile(r'^([01]\d|2[0-3]):[0-5]\d$')
 _RESTART_FOR_UPDATE = False
+_ytdlp_update = {"status": "checking", "latest": None}
+_active_work_requests = 0
 
 def _request_graceful_exit() -> None:
     raise GracefulExit()
@@ -351,7 +356,21 @@ async def state_dir_guard(request, handler):
     return await handler(request)
 
 
-app = web.Application(middlewares=[state_dir_guard])
+@web.middleware
+async def track_work_requests(request, handler):
+    global _active_work_requests
+    track = request.method in ('POST', 'PUT', 'PATCH', 'DELETE') or request.path.startswith(
+        (config.URL_PREFIX + 'download/', config.URL_PREFIX + 'audio_download/'))
+    if track:
+        _active_work_requests += 1
+    try:
+        return await handler(request)
+    finally:
+        if track:
+            _active_work_requests -= 1
+
+
+app = web.Application(middlewares=[state_dir_guard, track_work_requests])
 _cors_origins = [o.strip() for o in config.CORS_ALLOWED_ORIGINS.split(',') if o.strip()] if config.CORS_ALLOWED_ORIGINS else []
 sio = socketio.AsyncServer(cors_allowed_origins=_cors_origins if _cors_origins else [])
 sio.attach(app, socketio_path=config.URL_PREFIX + 'socket.io')
@@ -644,6 +663,113 @@ async def _subscription_loop_startup(app):
 app.on_startup.append(_subscription_loop_startup)
 
 
+async def _set_ytdlp_update_status(status: str, latest: str | None) -> None:
+    _ytdlp_update.update(status=status, latest=latest)
+    await sio.emit('ytdlp_update_checked', _ytdlp_update)
+
+
+def _can_apply_ytdlp_update() -> bool:
+    # Wait for downloads, transcriptions, conversions, API operations and the
+    # queue import to finish. Scheduled items are conservatively left intact.
+    if _active_work_requests or list(dqueue.queue.items()):
+        return False
+    busy_names = {'import_queue', 'import_pending', 'start_download', 'convert_format'}
+    if any(not task.done() and task.get_name() in busy_names for task in bg_tasks._TASKS):
+        return False
+    # Subscription and live-feed probes also use yt-dlp outside the queue.
+    return not any(
+        not task.done() and any(name in getattr(task.get_coro(), '__qualname__', '')
+                                for name in ('_check_one_unlocked', '_probe_scheduled_download'))
+        for task in asyncio.all_tasks()
+    )
+
+
+async def _install_ytdlp_update(latest: str) -> None:
+    """Install into an isolated directory; the supervisor activates it on restart."""
+    global _RESTART_FOR_UPDATE
+    uv = os.environ.get('METUBE_UV_PATH') or shutil.which('uv')
+    if not uv:
+        raise RuntimeError('uv is required for automatic yt-dlp updates')
+    root = Path(config.STATE_DIR) / 'ytdlp-updates'
+    root.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix='.install-', dir=root))
+    try:
+        process = await asyncio.create_subprocess_exec(
+            uv, 'pip', 'install', '--python', sys.executable, '--target', str(stage),
+            f'yt-dlp[default,curl-cffi,deno]=={latest}',
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            _, stderr = await asyncio.wait_for(process.communicate(), timeout=300)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            process.kill()
+            await process.wait()
+            raise
+        if process.returncode:
+            raise RuntimeError('yt-dlp installation failed: ' + stderr.decode(errors='replace')[-2000:])
+        env = {**os.environ, 'PYTHONPATH': str(stage)}
+        verify = await asyncio.create_subprocess_exec(
+            sys.executable, '-c', 'import yt_dlp.version; print(yt_dlp.version.__version__)',
+            env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            output, error = await asyncio.wait_for(verify.communicate(), timeout=30)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            verify.kill()
+            await verify.wait()
+            raise
+        if verify.returncode or output.decode().strip() != latest:
+            raise RuntimeError('yt-dlp verification failed: ' + error.decode(errors='replace')[-1000:])
+        target = root / latest
+        if target.exists():
+            shutil.rmtree(target)
+        stage.rename(target)
+        await _set_ytdlp_update_status('waiting', latest)
+        while not _can_apply_ytdlp_update():
+            await asyncio.sleep(5)
+        # The loop cannot admit a new request between this check and scheduling
+        # the graceful shutdown. Activate only for the next supervisor launch.
+        marker = root / 'active.tmp'
+        marker.write_text(latest + '\n', encoding='utf-8')
+        os.replace(marker, root / 'active')
+        _RESTART_FOR_UPDATE = True
+        asyncio.get_running_loop().call_soon(_request_graceful_exit)
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage, ignore_errors=True)
+
+
+async def _check_ytdlp_update() -> None:
+    """Check stable yt-dlp on startup without delaying the web server."""
+    try:
+        async with ClientSession(timeout=ClientTimeout(total=15)) as session:
+            async with session.get('https://pypi.org/pypi/yt-dlp/json') as response:
+                response.raise_for_status()
+                data = await response.json()
+        latest = data['info']['version']
+        if not re.fullmatch(r'\d{4}\.\d{1,2}\.\d{1,2}', latest):
+            raise ValueError('unexpected yt-dlp release version')
+        installed = tuple(int(part) for part in yt_dlp_version.split('.')[:3])
+        available = tuple(int(part) for part in latest.split('.'))
+        log.info('yt-dlp update check: installed=%s latest=%s', yt_dlp_version, latest)
+        if available > installed and os.environ.get('METUBE_AUTO_UPDATE') == '1':
+            await _set_ytdlp_update_status('installing', latest)
+            await _install_ytdlp_update(latest)
+        else:
+            await _set_ytdlp_update_status('available' if available > installed else 'current', latest)
+    except Exception:
+        log.warning('Could not check or install yt-dlp updates', exc_info=True)
+        await _set_ytdlp_update_status('error', None)
+
+
+async def _start_ytdlp_update_check(app):
+    _ytdlp_update.update(status='checking', latest=None)
+    bg_tasks.create_task(_check_ytdlp_update(), name='ytdlp_update_check')
+
+
+app.on_startup.append(_start_ytdlp_update_check)
+
+
 async def _schedule_nightly_update() -> None:
     global _RESTART_FOR_UPDATE
     time_hhmm = config.YTDL_NIGHTLY_UPDATE_TIME
@@ -749,6 +875,7 @@ def parse_download_options(post: dict) -> dict:
     transcribe = post.get('transcribe')
     transcription_language = post.get('transcription_language')
     ytdl_options_overrides = post.get('ytdl_options_overrides')
+    referer = post.get('referer')
 
     if custom_name_prefix is None:
         custom_name_prefix = ''
@@ -780,6 +907,10 @@ def parse_download_options(post: dict) -> dict:
         ytdl_options_overrides,
         enabled=config.ALLOW_YTDL_OPTIONS_OVERRIDES,
     )
+    if referer is not None:
+        referer = str(referer).strip()
+        if not referer:
+            referer = None
 
     if not SUBTITLE_LANGUAGE_RE.fullmatch(subtitle_language):
         raise web.HTTPBadRequest(reason='subtitle_language must match pattern [A-Za-z0-9-] and be at most 35 characters')
@@ -887,6 +1018,7 @@ def parse_download_options(post: dict) -> dict:
         'ytdl_options_overrides': ytdl_options_overrides,
         'clip_start': clip_start,
         'clip_end': clip_end,
+        'referer': referer,
     }
 
 
@@ -907,6 +1039,68 @@ async def add(request):
         bool(o.get('folder')),
         o['auto_start'],
     )
+    if "porn4days.pw" in o['url']:
+        import aiohttp
+        import re
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(o['url'], headers={'User-Agent': 'Mozilla/5.0'}) as resp:
+                    html = await resp.text()
+                    
+                title_match = re.search(r'<title>(.*?)</title>', html, re.IGNORECASE)
+                title = title_match.group(1).replace(' - PORN4DAYS', '').strip() if title_match else 'Unknown Title'
+                
+                match = re.search(r"src=['\"](https://streamtape\.com/[ve]/[^'\"]+)['\"]", html)
+                if match:
+                    streamtape_url = match.group(1)
+                    log.info(f"Found streamtape URL: {streamtape_url}")
+                    async with session.get(streamtape_url, headers={'User-Agent': 'Mozilla/5.0'}) as resp2:
+                        html2 = await resp2.text()
+                    
+                    match2 = re.search(r"getElementById\('(?:no)?robotlink'\)\.innerHTML = '([^']+)'\s*\+\s*\('([^']+)'\)(.*?);", html2)
+                    if match2:
+                        prefix = match2.group(1)
+                        encoded = match2.group(2)
+                        ops = match2.group(3)
+                        skip = sum(int(x) for x in re.findall(r'\.substring\((\d+)\)', ops))
+                        
+                        final_path = prefix + encoded[skip:]
+                        get_video_url = 'https:' + final_path if final_path.startswith('//') else 'https://streamtape.com' + final_path
+                        
+                        async with session.get(get_video_url, headers={'User-Agent': 'Mozilla/5.0', 'Referer': streamtape_url}, allow_redirects=True) as resp3:
+                                tapecontent_url = str(resp3.url)
+                                log.info(f"Resolved tapecontent URL: {tapecontent_url}")
+                                o['url'] = tapecontent_url
+                                
+                                if title != 'Unknown Title':
+                                    if o.get('ytdl_options_overrides') is None:
+                                        o['ytdl_options_overrides'] = {}
+                                    if 'outtmpl' not in o['ytdl_options_overrides']:
+                                        o['ytdl_options_overrides']['outtmpl'] = {}
+                                    o['ytdl_options_overrides']['outtmpl']['default'] = f'{title}.%(ext)s'
+                else:
+                    iframe_match = re.search(r"<iframe[^>]*src=['\"](https?://[^'\"]+)['\"]", html)
+                    if iframe_match:
+                        iframe_url = iframe_match.group(1)
+                        log.info(f"Found alternate iframe URL: {iframe_url}")
+                        async with session.get(iframe_url, headers={'User-Agent': 'Mozilla/5.0'}) as resp_iframe:
+                            html_iframe = await resp_iframe.text()
+                        
+                        m3u8_match = re.search(r'(https://[^\"\'\s]+\.m3u8[^\"\'\s]*)', html_iframe)
+                        if m3u8_match:
+                            final_m3u8 = m3u8_match.group(1)
+                            log.info(f"Resolved m3u8 URL: {final_m3u8}")
+                            o['url'] = final_m3u8
+                            
+                            if title != 'Unknown Title':
+                                if o.get('ytdl_options_overrides') is None:
+                                    o['ytdl_options_overrides'] = {}
+                                if 'outtmpl' not in o['ytdl_options_overrides']:
+                                    o['ytdl_options_overrides']['outtmpl'] = {}
+                                o['ytdl_options_overrides']['outtmpl']['default'] = f'{title}.%(ext)s'
+        except Exception as e:
+            log.error(f"Failed to resolve porn4days url: {e}")
+
     status = await dqueue.add(
         o['url'],
         o['download_type'],
@@ -927,6 +1121,7 @@ async def add(request):
         o['clip_end'],
         o['transcribe'],
         o['transcription_language'],
+        referer=o.get('referer'),
     )
     return web.Response(text=serializer.encode(status))
 
@@ -937,6 +1132,9 @@ async def presets(request):
         text=serializer.encode({'presets': sorted(config.YTDL_OPTIONS_PRESETS.keys())}),
         content_type='application/json',
     )
+
+
+register_merge_routes(routes, config)
 
 
 @routes.post(config.URL_PREFIX + 'transcribe-local')
@@ -976,15 +1174,22 @@ async def transcribe_local(request):
 
 @routes.post(config.URL_PREFIX + 'transcribe-upload')
 async def transcribe_upload(request):
-    """Save a browser-selected media file in DOWNLOAD_DIR, then transcribe it."""
-    if dqueue.transcription is None:
-        raise web.HTTPServiceUnavailable(reason='transcription is not configured')
+    """Save a browser-selected media file and optionally transcribe it."""
     reader = await request.multipart()
     upload = None
     language = 'auto'
+    transcribe = True
+    folder = ''
     while part := await reader.next():
         if part.name == 'language':
             language = (await part.text()).strip()
+        elif part.name == 'transcribe':
+            value = (await part.text()).strip().lower()
+            if value not in {'true', 'false'}:
+                raise web.HTTPBadRequest(reason='transcribe must be true or false')
+            transcribe = value == 'true'
+        elif part.name == 'folder':
+            folder = (await part.text()).strip()
         elif part.name == 'file':
             upload = part
             break
@@ -992,6 +1197,8 @@ async def transcribe_upload(request):
         raise web.HTTPBadRequest(reason='file is required')
     if language != 'auto' and not SUBTITLE_LANGUAGE_RE.fullmatch(language):
         raise web.HTTPBadRequest(reason='language must be auto or a language code')
+    if transcribe and dqueue.transcription is None:
+        raise web.HTTPServiceUnavailable(reason='transcription is not configured')
 
     original_name = pathlib.Path(upload.filename).name
     safe_name = _sanitize_path_component(original_name)
@@ -1001,10 +1208,14 @@ async def transcribe_upload(request):
     if suffix not in allowed_extensions:
         raise web.HTTPBadRequest(reason='unsupported audio or video file type')
     root = os.path.realpath(config.DOWNLOAD_DIR)
-    candidate = os.path.join(root, safe_name)
+    destination_dir = os.path.realpath(os.path.join(root, folder))
+    if os.path.commonpath((root, destination_dir)) != root:
+        raise web.HTTPForbidden(reason='folder must be inside DOWNLOAD_DIR')
+    os.makedirs(destination_dir, exist_ok=True)
+    candidate = os.path.join(destination_dir, safe_name)
     counter = 1
     while os.path.exists(candidate):
-        candidate = os.path.join(root, f'{stem} ({counter}){suffix}')
+        candidate = os.path.join(destination_dir, f'{stem} ({counter}){suffix}')
         counter += 1
 
     try:
@@ -1018,23 +1229,26 @@ async def transcribe_upload(request):
             pass
         raise
 
-    info = SimpleNamespace(
-        filename=os.path.relpath(candidate, root),
-        title=stem,
-        url=None,
-        subtitle_files=[],
-        entry={},
-        transcription_language=language,
-    )
-    try:
-        async with dqueue.transcription_semaphore:
-            result = await dqueue.transcription.transcribe(info)
-    except Exception as exc:
-        log.warning('Uploaded-file transcription failed for %s: %s', candidate, exc)
-        raise web.HTTPBadGateway(reason=str(exc)) from exc
+    result = None
+    if transcribe:
+        info = SimpleNamespace(
+            filename=os.path.relpath(candidate, root),
+            title=stem,
+            url=None,
+            subtitle_files=[],
+            entry={},
+            transcription_language=language,
+        )
+        try:
+            async with dqueue.transcription_semaphore:
+                result = await dqueue.transcription.transcribe(info)
+        except Exception as exc:
+            log.warning('Uploaded-file transcription failed for %s: %s', candidate, exc)
+            raise web.HTTPBadGateway(reason=str(exc)) from exc
     return web.json_response({
         'status': 'ok',
         'filename': os.path.relpath(candidate, root),
+        'transcribed': transcribe,
         'result': result,
     })
 
@@ -1171,6 +1385,46 @@ async def delete(request):
         raise web.HTTPBadRequest()
     status = await (dqueue.cancel(ids) if where == 'queue' else dqueue.clear(ids))
     log.info(f"Download delete request processed for ids: {ids}, where: {where}")
+    return web.Response(text=serializer.encode(status))
+
+@routes.post(config.URL_PREFIX + 'rename')
+async def rename_download(request):
+    post = await _read_json_request(request)
+    id = _require_id(post)
+    if not isinstance(post.get('name'), str):
+        raise web.HTTPBadRequest(reason='Informe o nome do arquivo.')
+    return web.json_response(await dqueue.rename_download(id, post['name']))
+
+
+@routes.post(config.URL_PREFIX + 'convert')
+async def convert(request):
+    post = await _read_json_request(request)
+    id = post.get('id')
+    target_format = post.get('format')
+    if not id or not target_format:
+        raise web.HTTPBadRequest(reason="'id' and 'format' must be provided")
+    log.info(f"Received request to convert format for id: {id} to {target_format}")
+    status = await dqueue.convert_format(id, target_format)
+    return web.Response(text=serializer.encode(status))
+
+@routes.post(config.URL_PREFIX + 'open_folder')
+async def open_folder(request):
+    post = await _read_json_request(request)
+    id = post.get('id')
+    if not id:
+        raise web.HTTPBadRequest(reason="'id' must be provided")
+    log.info(f"Received request to open folder for id: {id}")
+    status = await dqueue.open_folder(id)
+    return web.Response(text=serializer.encode(status))
+
+@routes.post(config.URL_PREFIX + 'open_file_vlc')
+async def open_file_vlc(request):
+    post = await _read_json_request(request)
+    id = post.get('id')
+    if not id:
+        raise web.HTTPBadRequest(reason="'id' must be provided")
+    log.info(f"Received request to open file in vlc for id: {id}")
+    status = await dqueue.open_file_vlc(id)
     return web.Response(text=serializer.encode(status))
 
 @routes.post(config.URL_PREFIX + 'start')
@@ -1402,6 +1656,7 @@ async def robots(request):
 async def version(request):
     return web.json_response({
         "yt-dlp": yt_dlp_version,
+        "yt-dlp-update": dict(_ytdlp_update),
         "version": os.getenv("METUBE_VERSION", "dev")
     })
 
@@ -1430,6 +1685,9 @@ async def add_cors(request):
     return web.Response(text=serializer.encode({"status": "ok"}))
 
 app.router.add_route('OPTIONS', config.URL_PREFIX + 'add', add_cors)
+app.router.add_route('OPTIONS', config.URL_PREFIX + 'open_folder', add_cors)
+app.router.add_route('OPTIONS', config.URL_PREFIX + 'open_file_vlc', add_cors)
+app.router.add_route('OPTIONS', config.URL_PREFIX + 'convert', add_cors)
 app.router.add_route('OPTIONS', config.URL_PREFIX + 'cancel-add', add_cors)
 app.router.add_route('OPTIONS', config.URL_PREFIX + 'retry', add_cors)
 app.router.add_route('OPTIONS', config.URL_PREFIX + 'subscribe', add_cors)

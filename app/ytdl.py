@@ -27,8 +27,21 @@ from music_metadata import MusicMetadataPreProcessor
 from datetime import datetime
 from state_store import AtomicJsonStore, from_json_compatible, read_legacy_shelf, to_json_compatible
 from subscriptions import _entry_id
-from url_guard import validate_url, install_socket_guard
+from url_guard import validate_url, install_socket_guard, normalize_download_url
 from transcription import TranscriptionService
+from blogger import BloggerIE
+from superhentais import SuperhentaisIE
+
+
+def _register_custom_extractors(ydl):
+    """Register MeTube custom extractors while keeping GenericIE last."""
+    ydl.add_info_extractor(BloggerIE())
+    ydl.add_info_extractor(SuperhentaisIE())
+    ies = getattr(ydl, '_ies', None)
+    if isinstance(ies, dict) and 'Generic' in ies:
+        ies['Generic'] = ies.pop('Generic')
+from transfer_options import native_transfer_options
+from final_filename import apply_final_name, validate_final_name
 from urllib.parse import urlsplit
 
 log = logging.getLogger('ytdl')
@@ -59,6 +72,40 @@ _LIVE_MAX_CHECK_INTERVAL = 3600
 # Consecutive probe failures (network blips, rate limits, transient extractor
 # errors) tolerated before a scheduled live download is abandoned as errored.
 _LIVE_PROBE_MAX_FAILURES = 5
+
+def _with_reddit_browser_cookies(url: str, options: dict) -> dict:
+    """Select the local default browser when cookies are not explicitly configured."""
+    if options.get('cookiefile') or options.get('cookiesfrombrowser'):
+        return options
+    browser = os.environ.get('METUBE_BROWSER_COOKIES', '')
+    if browser not in ('chrome', 'chromium', 'firefox', 'brave', 'vivaldi', 'edge', 'opera'):
+        return options
+    try:
+        host = (urlsplit(url).hostname or '').lower().rstrip('.')
+    except (TypeError, ValueError):
+        return options
+    if host:
+        keyring = os.environ.get('METUBE_BROWSER_KEYRING') or None
+        options['cookiesfrombrowser'] = (browser, None, keyring if browser != 'firefox' else None, None)
+        options['_metube_cookie_host'] = host
+    return options
+
+
+def _scope_browser_cookies(ydl, params):
+    """Retain browser cookies applicable to the submitted host, not unrelated sites."""
+    host = params.get('_metube_cookie_host')
+    if not host:
+        return
+    try:
+        jar = ydl.cookiejar
+        for cookie in list(jar):
+            domain = cookie.domain.lstrip('.').lower().rstrip('.')
+            if not domain or not (host == domain or host.endswith('.' + domain)):
+                jar.clear(cookie.domain, cookie.path, cookie.name)
+    except Exception as exc:
+        log.warning('Could not load browser cookies; continuing without them: %s', exc)
+        import http.cookiejar
+        ydl.__dict__['cookiejar'] = http.cookiejar.CookieJar()
 
 
 class _AlbumArtistPostProcessor(PostProcessor):
@@ -351,6 +398,7 @@ class DownloadInfo:
         live_release_timestamp=None,
         transcribe=False,
         transcription_language="auto",
+        referer=None,
     ):
         self.id = id if len(custom_name_prefix) == 0 else f'{custom_name_prefix}.{id}'
         self.title = title if len(custom_name_prefix) == 0 else f'{custom_name_prefix}.{title}'
@@ -384,6 +432,9 @@ class DownloadInfo:
         self.transcription_language = transcription_language
         self.transcription_result = None
         self.transcription_error = None
+        self.referer = referer
+        self.final_name = ""
+        self.rename_error = None
 
     # Fields that are useful server-side but must not be broadcast to browser
     # clients: ``entry`` is the full yt-dlp info-dict (potentially large and
@@ -402,6 +453,10 @@ class DownloadInfo:
     def __setstate__(self, state):
         """BACKWARD COMPATIBILITY: migrate old DownloadInfo from persistent queue files."""
         self.__dict__.update(state)
+        if not hasattr(self, "final_name"):
+            self.final_name = ""
+        if not hasattr(self, "rename_error"):
+            self.rename_error = None
         if 'download_type' not in state:
             old_format = state.get('format', 'any')
             old_video_codec = state.get('video_codec', 'auto')
@@ -481,6 +536,8 @@ class DownloadInfo:
             self.transcription_result = None
         if not hasattr(self, "transcription_error"):
             self.transcription_error = None
+        if not hasattr(self, "referer"):
+            self.referer = None
 
 
 _PERSISTED_DOWNLOAD_FIELDS = (
@@ -493,6 +550,8 @@ _PERSISTED_DOWNLOAD_FIELDS = (
     "format",
     "folder",
     "custom_name_prefix",
+    "final_name",
+    "rename_error",
     "playlist_item_limit",
     "split_by_chapters",
     "chapter_template",
@@ -504,6 +563,7 @@ _PERSISTED_DOWNLOAD_FIELDS = (
     "ytdl_options_overrides",
     "clip_start",
     "clip_end",
+    "referer",
     "live_status",
     "live_release_timestamp",
     "status",
@@ -626,8 +686,14 @@ class Download:
                 'format': 'srt',
                 'when': 'before_dl',
             })
+            self.ytdl_opts.setdefault('ignoreerrors', True)
         if "impersonate" in self.ytdl_opts:
             self.ytdl_opts["impersonate"] = yt_dlp.networking.impersonate.ImpersonateTarget.from_str(self.ytdl_opts["impersonate"])
+        
+        referer = getattr(info, 'referer', None)
+        if referer:
+            self.ytdl_opts.setdefault('http_headers', {})['Referer'] = referer
+            
         self.canceled = False
         self.tmpfilename = None
         self.status_queue = None
@@ -667,9 +733,11 @@ class Download:
 
     def _make_youtube_dl(self, params):
         ydl = _ConfinedYoutubeDL(
-            params=params,
+            params=native_transfer_options(params),
             allowed_roots=(self.download_dir, self.temp_dir),
         )
+        _scope_browser_cookies(ydl, params)
+        _register_custom_extractors(ydl)
         if getattr(self.info, 'download_type', '') == 'audio':
             ydl.add_post_processor(_AlbumArtistPostProcessor(ydl), when='pre_process')
             ydl.add_post_processor(
@@ -1281,6 +1349,12 @@ class DownloadQueue:
                 log.info(f"Download {download.info.title} was canceled, skipping start.")
                 return
             await download.start(self.notifier, self._download_executor)
+            download.final_name_locked = True
+            if download.info.status == 'finished' and not download.canceled:
+                try:
+                    apply_final_name(download)
+                except (OSError, ValueError) as exc:
+                    download.info.rename_error = 'Download concluído, mas não foi possível aplicar o nome. O arquivo original foi preservado. ' + str(exc)
             if download.info.status == 'finished' and getattr(download.info, 'transcribe', False):
                 await self._transcribe_download(download)
             self._post_download_cleanup(download)
@@ -1356,14 +1430,19 @@ class DownloadQueue:
         ))
         return opts
 
-    def __extract_info(self, url, ytdl_options_presets=None, ytdl_options_overrides=None):
+    def __extract_info(self, url, ytdl_options_presets=None, ytdl_options_overrides=None, referer=None):
         # NOTE: extraction runs in the main process, so the connect-time socket
         # guard (installed only in the download subprocess) does not apply here.
         # The ingress validate_url check guards the submitted URL, but redirects
         # followed during extraction are not re-validated. See url_guard's module
         # docstring for why the guard can't be installed process-wide.
         debug_logging = logging.getLogger().isEnabledFor(logging.DEBUG)
-        user_opts = self._build_ytdl_options(ytdl_options_presets, ytdl_options_overrides)
+        user_opts = _with_reddit_browser_cookies(
+            url,
+            self._build_ytdl_options(ytdl_options_presets, ytdl_options_overrides),
+        )
+        if referer:
+            user_opts.setdefault('http_headers', {})['Referer'] = referer
         params = {
             **user_opts,
             'quiet': not debug_logging,
@@ -1385,7 +1464,10 @@ class DownloadQueue:
         imp = user_opts.get('impersonate')
         if imp is not None:
             params['impersonate'] = yt_dlp.networking.impersonate.ImpersonateTarget.from_str(imp)
-        return yt_dlp.YoutubeDL(params=params).extract_info(url, download=False)
+        ydl = yt_dlp.YoutubeDL(params=params)
+        _scope_browser_cookies(ydl, params)
+        _register_custom_extractors(ydl)
+        return ydl.extract_info(url, download=False)
 
     def __calc_download_path(self, download_type, folder):
         base_directory = self.config.AUDIO_DOWNLOAD_DIR if download_type == 'audio' else self.config.DOWNLOAD_DIR
@@ -1425,6 +1507,7 @@ class DownloadQueue:
             getattr(dl, 'ytdl_options_presets', None),
             getattr(dl, 'ytdl_options_overrides', {}) or {},
         )
+        ytdl_options = _with_reddit_browser_cookies(getattr(dl, 'url', ''), ytdl_options)
         playlist_item_limit = getattr(dl, 'playlist_item_limit', 0)
         if playlist_item_limit > 0:
             log.info(f'playlist limit is set. Processing only first {playlist_item_limit} entries')
@@ -1540,6 +1623,7 @@ class DownloadQueue:
         clip_end,
         transcribe,
         transcription_language,
+        referer,
         already,
         _add_gen=None,
         retry_entry=None,
@@ -1585,6 +1669,7 @@ class DownloadQueue:
                 clip_end,
                 transcribe,
                 transcription_language,
+                referer,
                 already,
                 _add_gen,
                 retry_entry,
@@ -1655,6 +1740,7 @@ class DownloadQueue:
                         clip_end,
                         transcribe,
                         transcription_language,
+                        referer,
                         already,
                         _add_gen,
                     )
@@ -1699,6 +1785,7 @@ class DownloadQueue:
                 live_release_timestamp=entry.get('release_timestamp'),
                 transcribe=transcribe,
                 transcription_language=transcription_language,
+                referer=referer,
             )
             await self.__add_download(dl, auto_start)
             return {'status': 'ok'}
@@ -1725,6 +1812,7 @@ class DownloadQueue:
         clip_end,
         transcribe=False,
         transcription_language="auto",
+        referer=None,
         entry=None,
     ):
         """Surface a URL that failed before a DownloadInfo could be created (unsupported
@@ -1754,6 +1842,7 @@ class DownloadQueue:
             clip_end=clip_end,
             transcribe=transcribe,
             transcription_language=transcription_language,
+            referer=referer,
         )
         info.status = 'error'
         info.msg = msg
@@ -1782,12 +1871,14 @@ class DownloadQueue:
         clip_end=None,
         transcribe=False,
         transcription_language="auto",
+        referer=None,
         already=None,
         _add_gen=None,
         retry_entry=None,
     ):
         if ytdl_options_presets is None:
             ytdl_options_presets = []
+        url = normalize_download_url(url)
         log.info(
             f'adding {url}: {download_type=} {codec=} {format=} {quality=} {already=} {folder=} {custom_name_prefix=} '
             f'{playlist_item_limit=} {auto_start=} {split_by_chapters=} {chapter_template=} '
@@ -1814,13 +1905,13 @@ class DownloadQueue:
                 url, url_error, download_type, codec, format, quality, folder,
                 custom_name_prefix, playlist_item_limit, split_by_chapters, chapter_template,
                 subtitle_language, subtitle_mode, ytdl_options_presets, ytdl_options_overrides,
-                clip_start, clip_end, transcribe, transcription_language, retry_entry,
+                clip_start, clip_end, transcribe, transcription_language, referer, retry_entry,
             )
             return {'status': 'error', 'msg': url_error}
         try:
             entry = await asyncio.get_running_loop().run_in_executor(
                 None,
-                partial(self.__extract_info, url, ytdl_options_presets, ytdl_options_overrides),
+                partial(self.__extract_info, url, ytdl_options_presets, ytdl_options_overrides, referer),
             )
         except yt_dlp.utils.YoutubeDLError as exc:
             msg = str(exc)
@@ -1828,7 +1919,7 @@ class DownloadQueue:
                 url, msg, download_type, codec, format, quality, folder,
                 custom_name_prefix, playlist_item_limit, split_by_chapters, chapter_template,
                 subtitle_language, subtitle_mode, ytdl_options_presets, ytdl_options_overrides,
-                clip_start, clip_end, transcribe, transcription_language, retry_entry,
+                clip_start, clip_end, transcribe, transcription_language, referer, retry_entry,
             )
             return {'status': 'error', 'msg': msg}
         retry_context = _compact_persisted_entry(retry_entry)
@@ -1854,6 +1945,7 @@ class DownloadQueue:
             clip_end,
             transcribe,
             transcription_language,
+            referer,
             already,
             _add_gen,
             retry_entry,
@@ -1874,7 +1966,7 @@ class DownloadQueue:
         overrides = info.ytdl_options_overrides if self.config.ALLOW_YTDL_OPTIONS_OVERRIDES else {}
         presets = [p for p in info.ytdl_options_presets if p in self.config.YTDL_OPTIONS_PRESETS]
 
-        return await self.add(
+        result = await self.add(
             info.url,
             info.download_type,
             info.codec,
@@ -1896,6 +1988,9 @@ class DownloadQueue:
             info.transcription_language,
             retry_entry=info.entry,
         )
+        if result.get('status') != 'error' and getattr(info, 'final_name', ''):
+            await self.rename_download(info.url, info.final_name)
+        return result
 
     async def add_entry(
         self,
@@ -2028,6 +2123,197 @@ class DownloadQueue:
             self.done.delete(id)
             await self.notifier.cleared(id)
         return {'status': 'ok'}
+
+    async def rename_download(self, id, name):
+        try:
+            name = validate_final_name(name)
+        except ValueError as exc:
+            return {'status': 'error', 'msg': str(exc)}
+        container = next((q for q in (self.queue, self.pending, self.done) if q.exists(id)), None)
+        if container is None:
+            return {'status': 'error', 'msg': 'O download não está mais na lista. Atualize a página.'}
+        download = container.get(id)
+        info = download.info
+        if info.download_type not in ('video', 'audio'):
+            return {'status': 'error', 'msg': 'A edição do nome está disponível para áudio e vídeo.'}
+        completed = container is self.done
+        if not completed and (getattr(download, 'final_name_locked', False) or info.status in ('transcribing', 'processing')):
+            return {'status': 'error', 'msg': 'O arquivo está sendo finalizado. Aguarde e renomeie pelo histórico.'}
+        previous = getattr(info, 'final_name', '')
+        info.final_name = name
+        info.rename_error = None
+        if completed and info.status == 'finished':
+            directory, error = self.__calc_download_path(info.download_type, info.folder)
+            if error:
+                info.final_name = previous
+                return error
+            download.download_dir = directory
+            try:
+                apply_final_name(download)
+            except (OSError, ValueError) as exc:
+                info.final_name = previous
+                return {'status': 'error', 'msg': 'O arquivo original foi preservado. Não foi possível renomear: ' + str(exc)}
+        container.put(download)
+        if completed:
+            await self.notifier.completed(info)
+        else:
+            await self.notifier.updated(info)
+        return {'status': 'ok', 'final_name': name, 'filename': getattr(info, 'filename', None)}
+
+    async def convert_format(self, id: str, target_format: str):
+        if not self.done.exists(id):
+            return {'status': 'error', 'msg': 'Download not found'}
+        dl = self.done.get(id)
+        if not getattr(dl.info, 'filename', None):
+            return {'status': 'error', 'msg': 'No filename to convert'}
+        dldirectory, calc_error = self.__calc_download_path(dl.info.download_type, dl.info.folder)
+        if calc_error is not None or not dldirectory:
+            return {'status': 'error', 'msg': 'Could not resolve directory'}
+        
+        full_path = os.path.realpath(os.path.join(dldirectory, dl.info.filename))
+        base, ext = os.path.splitext(full_path)
+        new_ext = '.' + target_format
+        if ext.lower() == new_ext.lower():
+            return {'status': 'error', 'msg': 'File is already in the target format'}
+            
+        new_full_path = base + new_ext
+        new_filename = os.path.basename(new_full_path)
+        
+        self.done.delete(id)
+        dl.info.status = 'processing'
+        dl.info.msg = f'Convertendo para {target_format.upper()}...'
+        self.queue.put(dl)
+        await self.notifier.cleared(id)
+        await self.notifier.added(dl.info)
+        
+        async def background_convert():
+            import re
+            import time
+            try:
+                import subprocess
+                ffmpeg_args = ['ffmpeg', '-y', '-i', full_path]
+                if target_format in ['mp4', 'mkv']:
+                    ffmpeg_args.extend(['-c', 'copy'])
+                elif target_format == 'mp3':
+                    ffmpeg_args.extend(['-vn', '-c:a', 'libmp3lame', '-q:a', '2'])
+                elif target_format == 'wav':
+                    ffmpeg_args.extend(['-vn', '-c:a', 'pcm_s16le'])
+                ffmpeg_args.append(new_full_path)
+                
+                proc = await asyncio.create_subprocess_exec(
+                    *ffmpeg_args,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE
+                )
+                
+                total_duration = 0.0
+                duration_re = re.compile(r'Duration:\s*(\d+):(\d+):(\d+\.\d+)')
+                time_re = re.compile(r'time=(\d+):(\d+):(\d+\.\d+)')
+                speed_re = re.compile(r'speed=\s*([\d\.]+)x')
+                
+                stderr_output = []
+                last_notify = 0.0
+                
+                while True:
+                    line = await proc.stderr.readline()
+                    if not line:
+                        break
+                    line_str = line.decode('utf-8', errors='replace')
+                    stderr_output.append(line_str)
+                    
+                    if total_duration == 0.0:
+                        match = duration_re.search(line_str)
+                        if match:
+                            h, m, s = match.groups()
+                            total_duration = int(h) * 3600 + int(m) * 60 + float(s)
+                            
+                    if total_duration > 0.0:
+                        match = time_re.search(line_str)
+                        if match:
+                            h, m, s = match.groups()
+                            current_time = int(h) * 3600 + int(m) * 60 + float(s)
+                            dl.info.percent = min(100.0, (current_time / total_duration) * 100)
+                            
+                        speed_match = speed_re.search(line_str)
+                        if speed_match:
+                            speed = speed_match.group(1)
+                            dl.info.msg = f'Convertendo para {target_format.upper()} ({speed}x)...'
+                            
+                        now = time.time()
+                        if now - last_notify > 1.0:
+                            last_notify = now
+                            self.queue.put(dl)
+                            await self.notifier.updated(dl.info)
+                            
+                await proc.wait()
+                if proc.returncode != 0:
+                    raise Exception(f'FFmpeg erro: {"".join(stderr_output[-10:])}')
+                
+                try:
+                    os.remove(full_path)
+                except OSError:
+                    pass
+                    
+                dl.info.percent = None
+                dl.info.filename = new_filename
+                dl.info.msg = None
+                dl.info.status = 'finished'
+                self.queue.delete(id)
+                self.done.put(dl)
+                await self.notifier.completed(dl.info)
+            except Exception as e:
+                dl.info.percent = None
+                dl.info.status = 'error'
+                dl.info.error = str(e)
+                dl.info.msg = None
+                self.queue.delete(id)
+                self.done.put(dl)
+                await self.notifier.completed(dl.info)
+
+        bg_tasks.create_task(background_convert(), name="convert_format")
+        return {'status': 'ok'}
+
+    async def open_folder(self, id):
+        if not self.done.exists(id):
+            return {'status': 'error', 'msg': 'Download not found'}
+        dl = self.done.get(id)
+        dldirectory, calc_error = self.__calc_download_path(dl.info.download_type, dl.info.folder)
+        if calc_error is not None or not dldirectory:
+            return {'status': 'error', 'msg': 'Could not resolve directory'}
+        import subprocess
+        import os
+        try:
+            env = os.environ.copy()
+            if 'DISPLAY' not in env:
+                env['DISPLAY'] = ':0'
+            try:
+                subprocess.Popen(['nautilus', dldirectory], env=env)
+            except FileNotFoundError:
+                subprocess.Popen(['xdg-open', dldirectory], env=env)
+            return {'status': 'ok'}
+        except Exception as e:
+            return {'status': 'error', 'msg': str(e)}
+
+    async def open_file_vlc(self, id):
+        if not self.done.exists(id):
+            return {'status': 'error', 'msg': 'Download not found'}
+        dl = self.done.get(id)
+        if not dl.info.filename:
+            return {'status': 'error', 'msg': 'File not found'}
+        dldirectory, calc_error = self.__calc_download_path(dl.info.download_type, dl.info.folder)
+        if calc_error is not None or not dldirectory:
+            return {'status': 'error', 'msg': 'Could not resolve directory'}
+        import os
+        filepath = os.path.join(dldirectory, dl.info.filename)
+        import subprocess
+        try:
+            env = os.environ.copy()
+            if 'DISPLAY' not in env:
+                env['DISPLAY'] = ':0'
+            subprocess.Popen(['vlc', filepath], env=env)
+            return {'status': 'ok'}
+        except Exception as e:
+            return {'status': 'error', 'msg': str(e)}
 
     def get(self):
         return (list((k, v.info) for k, v in self.queue.items()) +

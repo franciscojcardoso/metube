@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "MeTube Helper",
+  "version": "2.0.0",
+  "description": "Envia a página atual ao MeTube e acompanha os downloads em uma barra lateral.",
+  "permissions": [
+    "activeTab",
+    "alarms",
+    "notifications",
+    "scripting",
+    "sidePanel",
+    "storage",
+    "tabs"
+  ],
+  "action": {
+    "default_title": "MeTube Helper"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "host_permissions": [
+    "http://127.0.0.1:8081/*",
+    "http://localhost:8081/*"
+  ]
+}

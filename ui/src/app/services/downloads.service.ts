@@ -26,6 +26,7 @@ export interface AddDownloadPayload {
   ytdlOptionsOverrides: string;
   clipStart?: string;
   clipEnd?: string;
+  referer?: string;
 }
 @Injectable({
   providedIn: 'root'
@@ -157,6 +158,7 @@ export class DownloadsService {
       transcription_language: payload.transcriptionLanguage ?? 'auto',
       ytdl_options_presets: payload.ytdlOptionsPresets,
       ytdl_options_overrides: payload.ytdlOptionsOverrides,
+      referer: payload.referer,
     };
     const cs = payload.clipStart?.trim();
     const ce = payload.clipEnd?.trim();
@@ -179,11 +181,21 @@ export class DownloadsService {
     ).pipe(catchError(this.handleHTTPError));
   }
 
-  public transcribeUpload(file: File, language: string): Observable<HttpEvent<Status & { result?: { markdown?: string } }>> {
+  public uploadMedia(file: File, transcribe: boolean, language: string, folder = ''): Observable<HttpEvent<Status & {
+    filename?: string;
+    transcribed?: boolean;
+    result?: { markdown?: string };
+  }>> {
     const body = new FormData();
+    body.append('transcribe', String(transcribe));
     body.append('language', language);
+    body.append('folder', folder);
     body.append('file', file, file.name);
-    return this.http.post<Status & { result?: { markdown?: string } }>(
+    return this.http.post<Status & {
+      filename?: string;
+      transcribed?: boolean;
+      result?: { markdown?: string };
+    }>(
       'transcribe-upload', body, { observe: 'events', reportProgress: true },
     ).pipe(catchError(error => this.handleHTTPError(error).pipe(
       map(response => new HttpResponse({ body: response })),
@@ -198,6 +210,27 @@ export class DownloadsService {
 
   public startById(ids: string[]) {
     return this.http.post<Status>('start', {ids: ids}).pipe(
+      catchError(this.handleHTTPError)
+    );
+  }
+
+  public convertDownloadFormat(id: string, format: string): Observable<object> {
+    return this.http.post('convert', { id, format }).pipe(
+      catchError((error) => {
+        console.error('Error in convertDownloadFormat:', error);
+        return of({ status: 'error', msg: error.message });
+      })
+    );
+  }
+
+  public openFolder(id: string) {
+    return this.http.post<Status>('open_folder', {id: id}).pipe(
+      catchError(this.handleHTTPError)
+    );
+  }
+
+  public openFileVlc(id: string) {
+    return this.http.post<Status>('open_file_vlc', {id: id}).pipe(
       catchError(this.handleHTTPError)
     );
   }
@@ -259,6 +292,10 @@ export class DownloadsService {
     return this.http.post<{ status: string; msg?: string }>('delete-cookies', {}).pipe(
       catchError(this.handleHTTPError)
     );
+  }
+
+  rename(id: string, name: string): Observable<Status> {
+    return this.http.post<Status>('rename', { id, name });
   }
 
   getCookieStatus() {

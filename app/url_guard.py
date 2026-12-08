@@ -29,11 +29,28 @@ all of these:
 
 import ipaddress
 import logging
+import re
 import socket
 import urllib.request
 from urllib.parse import urlsplit
 
 log = logging.getLogger('url_guard')
+
+_REDDIT_V_SUB_RE = re.compile(
+    r"^https?://v\.redd\.it/([a-zA-Z0-9_-]+)(?:/(?:CMAF|DASH|HLS|AUDIO|VIDEO)_[^/?#]+(?:\.m3u8|\.mp4|\.m4a)?|/HLSPlaylist\.m3u8)?(?:[?#].*)?$",
+    re.IGNORECASE,
+)
+
+
+def normalize_download_url(url: str) -> str:
+    """Normalize stream/rendition URLs (like Reddit CMAF/DASH) to canonical URLs."""
+    if not isinstance(url, str):
+        return url
+    trimmed = url.strip()
+    match = _REDDIT_V_SUB_RE.match(trimmed)
+    if match:
+        return f"https://v.redd.it/{match.group(1)}"
+    return trimmed
 
 _ALLOWED_SCHEMES = ('http', 'https')
 

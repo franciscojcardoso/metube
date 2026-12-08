@@ -8,11 +8,7 @@ import { FontAwesomeModule } from '@fortawesome/angular-fontawesome';
 import { NgbModule, NgbTypeahead } from '@ng-bootstrap/ng-bootstrap';
 import { NgSelectModule } from '@ng-select/ng-select';
 import { NzAlertModule } from 'ng-zorro-antd/alert';
-import { NzButtonModule } from 'ng-zorro-antd/button';
-import { NzCardModule } from 'ng-zorro-antd/card';
-import { NzInputModule } from 'ng-zorro-antd/input';
-import { NzSelectModule } from 'ng-zorro-antd/select';
-import { faTrashAlt, faCheckCircle, faTimesCircle, faRedoAlt, faSun, faMoon, faCheck, faCircleHalfStroke, faDownload, faExternalLinkAlt, faFileImport, faFileExport, faCopy, faClock, faTachometerAlt, faSortAmountDown, faSortAmountUp, faChevronRight, faChevronDown, faUpload, faPause, faPlay, faShareNodes, faFileLines, faFileAudio, faFolderOpen } from '@fortawesome/free-solid-svg-icons';
+import { faTrashAlt, faCheckCircle, faTimesCircle, faRedoAlt, faSun, faMoon, faCheck, faCircleHalfStroke, faDownload, faExternalLinkAlt, faFileImport, faFileExport, faCopy, faClock, faTachometerAlt, faSortAmountDown, faSortAmountUp, faChevronRight, faChevronDown, faUpload, faPause, faPlay, faShareNodes, faFolderOpen } from '@fortawesome/free-solid-svg-icons';
 import { faGithub } from '@fortawesome/free-brands-svg-icons';
 import { CookieService } from 'ngx-cookie-service';
 import { AddDownloadPayload, DownloadsService } from './services/downloads.service';
@@ -21,6 +17,8 @@ import { SubscriptionsService } from './services/subscriptions.service';
 import { ToastService } from './services/toast.service';
 import { BatchUrlsService, BatchUrlFilter } from './services/batch-urls.service';
 import { SubscriptionRow } from './interfaces/subscription';
+import { RenameDownloadComponent } from './components/rename-download.component';
+import { MergeFilesComponent } from './components/merge-files.component';
 import { Themes } from './theme';
 import {
   Download,
@@ -46,6 +44,8 @@ import { SelectAllCheckboxComponent, ItemCheckboxComponent, ToastContainerCompon
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
         FormsModule,
+        MergeFilesComponent,
+        RenameDownloadComponent,
         NgTemplateOutlet,
         KeyValuePipe,
         DatePipe,
@@ -53,10 +53,6 @@ import { SelectAllCheckboxComponent, ItemCheckboxComponent, ToastContainerCompon
         NgbModule,
         NgSelectModule,
         NzAlertModule,
-        NzButtonModule,
-        NzCardModule,
-        NzInputModule,
-        NzSelectModule,
         EtaPipe,
         SpeedPipe,
         FileSizePipe,
@@ -78,6 +74,16 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   private cdr = inject(ChangeDetectorRef);
   private destroyRef = inject(DestroyRef);
 
+  workspaceMode: 'download' | 'transcribe' | 'merge' = 'download';
+
+  selectWorkspace(mode: 'download' | 'transcribe' | 'merge') {
+    if (this.localTranscriptionInProgress || this.addInProgress) return;
+    if (mode === 'download') this.clearTranscriptionFile();
+    this.workspaceMode = mode;
+    const url = new URL(window.location.href);
+    url.searchParams.set('task', mode);
+    window.history.replaceState(null, '', url);
+  }
   addUrl!: string;
   downloadTypes: Option[] = DOWNLOAD_TYPES;
   videoCodecs: Option[] = VIDEO_CODECS;
@@ -99,6 +105,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   chapterTemplate: string;
   clipStart = '';
   clipEnd = '';
+  referer = '';
   subtitleLanguage: string;
   transcribe = false;
   transcriptionLanguage = 'auto';
@@ -106,11 +113,12 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   localTranscriptionInProgress = false;
   transcriptionUploadProgress = 0;
   transcriptionProgressPhase: 'idle' | 'uploading' | 'transcribing' = 'idle';
+  transcriptionElapsedSeconds = 0;
+  transcriptionEstimatedSeconds = 0;
   transcriptionResultStatus: 'success' | 'error' | null = null;
   transcriptionResultTitle = '';
   transcriptionResultMessage = '';
   selectedTranscriptionFile: File | null = null;
-  activeWorkspaceTab: 'download' | 'transcribe' = 'download';
   subtitleMode: string;
   ytdlOptionsPresets: string[] = [];
   ytdlOptionsOverrides: string;
@@ -153,6 +161,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   private static readonly BATCH_IMPORT_CONCURRENCY = 4;
   ytDlpOptionsUpdateTime: string | null = null;
   ytDlpVersion: string | null = null;
+  ytDlpUpdate: { status: string; latest: string | null } | null = null;
   metubeVersion: string | null = null;
   isAdvancedOpen = false;
   desktopDownloadDir = '';
@@ -164,6 +173,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   private previousDownloadType = 'video';
   private addRequestSub?: Subscription;
   private liveCountdownTimer?: ReturnType<typeof setInterval>;
+  private transcriptionCountdownTimer?: ReturnType<typeof setInterval>;
   private selectionsByType: Record<string, {
     codec: string;
     format: string;
@@ -221,8 +231,6 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   faPause = faPause;
   faPlay = faPlay;
   faShareNodes = faShareNodes;
-  faFileLines = faFileLines;
-  faFileAudio = faFileAudio;
   faFolderOpen = faFolderOpen;
   subtitleLanguages = [
     { id: 'en', text: 'English' },
@@ -276,9 +284,10 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     { id: 'auto_only', text: 'Auto Only' },
   ];
   constructor() {
+    this.autoStart = this.cookieService.get('metube_auto_start') !== 'false';
     this.downloadType = this.cookieService.get('metube_download_type') || 'video';
+    this.format = this.cookieService.get('metube_format') || 'mp4';
     this.codec = this.cookieService.get('metube_codec') || 'auto';
-    this.format = this.cookieService.get('metube_format') || 'any';
     this.quality = this.cookieService.get('metube_quality') || 'best';
     this.autoStart = this.cookieService.get('metube_auto_start') !== 'false';
     this.splitByChapters = this.cookieService.get('metube_split_chapters') === 'true';
@@ -286,6 +295,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.chapterTemplate = this.cookieService.get('metube_chapter_template') || '';
     this.clipStart = this.cookieService.get('metube_clip_start') || '';
     this.clipEnd = this.cookieService.get('metube_clip_end') || '';
+    this.referer = this.cookieService.get('metube_referer') || '';
     this.subtitleLanguage = this.cookieService.get('metube_subtitle_language') || 'en';
     this.subtitleMode = this.cookieService.get('metube_subtitle_mode') || 'prefer_manual';
     this.transcribe = this.cookieService.get('metube_transcribe') === 'true';
@@ -344,6 +354,8 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   }
 
   ngOnInit() {
+    const task = new URLSearchParams(window.location.search).get('task');
+    if (task === 'download' || task === 'transcribe' || task === 'merge') this.workspaceMode = task;
     this.downloads.getCookieStatus().pipe(takeUntilDestroyed(this.destroyRef)).subscribe(data => {
       this.hasCookies = !!(data && typeof data === 'object' && 'has_cookies' in data && data.has_cookies);
       this.cdr.markForCheck();
@@ -369,6 +381,9 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     // Initialize action button states for already-loaded entries.
     this.updateDoneActionButtons();
     this.fetchVersionInfo();
+    this.socket.fromEvent('ytdlp_update_checked')
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.fetchVersionInfo());
     this.socket.fromEvent('connect')
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(() => this.fetchVersionInfo());
@@ -379,6 +394,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     if (this.liveCountdownTimer) {
       clearInterval(this.liveCountdownTimer);
     }
+    this.stopTranscriptionTimer();
     this.colorSchemeMediaQuery.removeEventListener('change', this.onColorSchemeChanged);
   }
 
@@ -651,8 +667,10 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
       return;
     }
     // Subscriptions do not support clip ranges (backend rejects clip fields).
-    const { clipStart: _clipStart, clipEnd: _clipEnd, ...subscribeBase } = payload;
+    const { clipStart: _clipStart, clipEnd: _clipEnd, referer: _referer, ...subscribeBase } = payload;
     void _clipStart;
+    void _clipEnd;
+    void _referer;
     void _clipEnd;
     this.subscribeInProgress = true;
     this.subscriptionsSvc
@@ -920,6 +938,10 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.cookieService.set('metube_clip_end', this.clipEnd, { expires: this.settingsCookieExpiryDays });
   }
 
+  refererChanged() {
+    this.cookieService.set('metube_referer', this.referer, { expires: this.settingsCookieExpiryDays });
+  }
+
   subtitleLanguageChanged() {
     this.cookieService.set('metube_subtitle_language', this.subtitleLanguage, { expires: this.settingsCookieExpiryDays });
     this.saveSelection(this.downloadType);
@@ -966,8 +988,14 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   onTranscriptionFileSelect(event: Event) {
     const input = event.target as HTMLInputElement;
     this.selectedTranscriptionFile = input.files?.[0] ?? null;
+    this.transcriptionElapsedSeconds = 0;
+    this.transcriptionEstimatedSeconds = 0;
     this.clearTranscriptionResult();
     this.cdr.markForCheck();
+    if (this.selectedTranscriptionFile) {
+      this.workspaceMode = 'transcribe';
+      this.measureMediaDuration(this.selectedTranscriptionFile);
+    }
   }
 
   clearTranscriptionResult() {
@@ -983,17 +1011,23 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
-  transcribeSelectedFile() {
+  uploadSelectedFile() {
     const file = this.selectedTranscriptionFile;
     if (!file || this.localTranscriptionInProgress) return;
+    if (!this.transcriptionEnabled()) {
+      this.toasts.error('O serviço de transcrição ainda não está disponível.');
+      return;
+    }
     this.clearTranscriptionResult();
     this.localTranscriptionInProgress = true;
     this.transcriptionUploadProgress = 0;
+    this.transcriptionElapsedSeconds = 0;
     this.transcriptionProgressPhase = 'uploading';
-    this.downloads.transcribeUpload(file, this.transcriptionLanguage).pipe(
+    this.downloads.uploadMedia(file, true, this.transcriptionLanguage, this.folder || '').pipe(
       finalize(() => {
         this.localTranscriptionInProgress = false;
         this.transcriptionProgressPhase = 'idle';
+        this.stopTranscriptionTimer();
         this.cdr.markForCheck();
       }),
     ).subscribe(event => {
@@ -1009,13 +1043,13 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
           this.cdr.markForCheck();
           return;
         }
-        const markdown = 'result' in res ? res.result?.markdown : undefined;
+        const markdown = res.result?.markdown;
         this.transcriptionResultStatus = 'success';
         this.transcriptionResultTitle = 'Transcrição concluída';
         this.transcriptionResultMessage = markdown
           ? `Markdown salvo em: ${markdown}`
           : 'O arquivo Markdown foi salvo ao lado da mídia.';
-        this.toasts.info(`Transcrição concluída${markdown ? `: ${markdown}` : ''}`);
+        this.toasts.info(this.transcriptionResultTitle);
         this.clearTranscriptionFile();
         this.cdr.markForCheck();
         return;
@@ -1025,32 +1059,68 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
           ? Math.round((100 * event.loaded) / event.total)
           : 0;
         if (this.transcriptionUploadProgress >= 100) {
-          this.transcriptionProgressPhase = 'transcribing';
+          if (this.transcriptionProgressPhase !== 'transcribing') {
+            this.transcriptionProgressPhase = 'transcribing';
+            this.startTranscriptionTimer();
+          }
         }
         this.cdr.markForCheck();
       }
     });
   }
 
-  selectWorkspaceTab(tab: 'download' | 'transcribe') {
-    this.activeWorkspaceTab = tab;
-    this.cdr.markForCheck();
+  transcriptionRemainingSeconds(): number | null {
+    if (!this.transcriptionEstimatedSeconds) return null;
+    return Math.max(0, this.transcriptionEstimatedSeconds - this.transcriptionElapsedSeconds);
   }
 
-  transcribeOnline() {
-    if (!this.transcriptionEnabled()) {
-      this.toasts.error('O serviço de transcrição ainda não está disponível.');
-      return;
+  transcriptionProgressPercent(): number {
+    if (!this.transcriptionEstimatedSeconds) return 35;
+    return Math.min(95, Math.round((this.transcriptionElapsedSeconds / this.transcriptionEstimatedSeconds) * 100));
+  }
+
+  formatTranscriptionTime(seconds: number): string {
+    const safeSeconds = Math.max(0, Math.round(seconds));
+    const hours = Math.floor(safeSeconds / 3600);
+    const minutes = Math.floor((safeSeconds % 3600) / 60);
+    const remainder = safeSeconds % 60;
+    return hours > 0
+      ? `${hours}:${String(minutes).padStart(2, '0')}:${String(remainder).padStart(2, '0')}`
+      : `${minutes}:${String(remainder).padStart(2, '0')}`;
+  }
+
+  private measureMediaDuration(file: File) {
+    if (typeof URL.createObjectURL !== 'function') return;
+    const media = document.createElement('video');
+    const objectUrl = URL.createObjectURL(file);
+    media.preload = 'metadata';
+    media.onloadedmetadata = () => {
+      if (Number.isFinite(media.duration) && media.duration > 0) {
+        // The local small Whisper model generally processes faster than real time.
+        // Keep a startup allowance and label the result as an estimate in the UI.
+        this.transcriptionEstimatedSeconds = Math.max(15, Math.ceil(media.duration * 0.45 + 10));
+      }
+      URL.revokeObjectURL(objectUrl);
+      this.cdr.markForCheck();
+    };
+    media.onerror = () => URL.revokeObjectURL(objectUrl);
+    media.src = objectUrl;
+  }
+
+  private startTranscriptionTimer() {
+    this.stopTranscriptionTimer();
+    this.transcriptionElapsedSeconds = 0;
+    this.transcriptionCountdownTimer = setInterval(() => {
+      this.transcriptionElapsedSeconds += 1;
+      this.cdr.markForCheck();
+    }, 1000);
+  }
+
+  private stopTranscriptionTimer() {
+    if (this.transcriptionCountdownTimer) {
+      clearInterval(this.transcriptionCountdownTimer);
+      this.transcriptionCountdownTimer = undefined;
     }
-    this.addDownload({
-      downloadType: 'audio',
-      codec: 'auto',
-      format: 'mp3',
-      quality: 'best',
-      autoStart: true,
-      transcribe: true,
-      transcriptionLanguage: this.transcriptionLanguage,
-    });
   }
 
   ytdlOptionsPresetsChanged() {
@@ -1175,7 +1245,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     if (this.downloadType === 'video') {
       const allowedFormats = new Set(this.videoFormats.map(f => f.id));
       if (resetForTypeChange || !allowedFormats.has(this.format)) {
-        this.format = 'any';
+        this.format = 'mp4';
       }
       const allowedCodecs = new Set(this.videoCodecs.map(c => c.id));
       if (resetForTypeChange || !allowedCodecs.has(this.codec)) {
@@ -1273,6 +1343,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
         : '',
       clipStart: overrides.clipStart ?? this.clipStart,
       clipEnd: overrides.clipEnd ?? this.clipEnd,
+      referer: overrides.referer ?? this.referer,
     };
   }
 
@@ -1293,7 +1364,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.addRequestSub?.unsubscribe();
     this.addRequestSub = this.downloads.add(payload).subscribe((status: Status) => {
       if (status.status === 'error' && !this.cancelRequested) {
-        this.toasts.error(`Error adding URL: ${status.msg}`);
+        this.toasts.error(`Não foi possível adicionar o link: ${status.msg}`);
       } else if (status.status !== 'error') {
         // e.g. "Already in queue: ..." when the backend skipped a duplicate.
         if (status.msg) {
@@ -1363,6 +1434,19 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
         }
         this.downloads.delById('done', [key]).subscribe();
       });
+  }
+
+  convertFormat(id: string, format: string) {
+    this.downloads.convertDownloadFormat(id, format).subscribe((res) => this.handleActionResult(res as {status?: string, msg?: string}, 'Format conversion failed'));
+  }
+
+  openFolder(id: string) {
+    this.downloads.openFolder(id).subscribe((res) => this.handleActionResult(res, 'Open folder failed'));
+  }
+
+  openFileVlc(id: string, event: Event) {
+    event.preventDefault();
+    this.downloads.openFileVlc(id).subscribe((res) => this.handleActionResult(res, 'Open file failed'));
   }
 
   delDownload(where: State, id: string) {
@@ -1678,11 +1762,13 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     // eslint-disable-next-line no-useless-escape
     const baseUrl = `${window.location.origin}${window.location.pathname.replace(/\/[^\/]*$/, '/')}`;
     const versionUrl = `${baseUrl}version`;
-    this.http.get<{ 'yt-dlp': string, version: string }>(versionUrl)
+    this.http.get<{ 'yt-dlp': string, version: string, 'yt-dlp-update'?: { status: string; latest: string | null } }>(versionUrl)
       .subscribe({
         next: (data) => {
           this.ytDlpVersion = data['yt-dlp'];
           this.metubeVersion = data.version;
+          this.ytDlpUpdate = data['yt-dlp-update'] ?? null;
+          this.cdr.markForCheck();
         },
         error: () => {
           this.ytDlpVersion = null;

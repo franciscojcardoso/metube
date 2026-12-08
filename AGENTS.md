@@ -29,12 +29,9 @@ against this line before writing any code.
   (beets, MusicBrainz Picard, Lidarr) do this properly; the README points users
   to them.
 
-**Corollaries that shape borderline PRs:**
+**Corollaries that shape borderline PRs (OVERRIDDEN BY FORK OWNER):**
 
-- Site-specific intelligence (parsing playlist-ID prefixes, URL path conventions,
-  and other platform internals) is extractor work and belongs upstream in yt-dlp,
-  not re-implemented here — it silently breaks when the platform changes and
-  MeTube would own the breakage.
+- *Note: In this fork, site-specific intelligence (e.g., custom scrapers to extract video streams from unsupported sites before passing to yt-dlp) IS allowed.*
 - Prefer enriching yt-dlp's info dict and letting its existing pipeline
   (FFmpegMetadata etc.) do the writing, over adding custom per-format tag-writing
   code to MeTube.
@@ -42,8 +39,7 @@ against this line before writing any code.
   warn and continue, don't raise.
 - Keep feature scope minimal on first submission. A hardcoded sensible default
   beats a configuration surface; follow-ups can add options when users actually
-  ask. PRs that bundle several "reasonable next steps" invite rejection of the
-  whole.
+  ask.
 
 If a feature idea fails this test, the accepted alternative is usually a README
 section documenting how to pair MeTube with the right dedicated tool.
@@ -171,3 +167,19 @@ untrusted. Use the existing guards instead of hand-rolling:
 - Anything that becomes a filesystem path goes through `_is_within_directory` and
   `_sanitize_path_component` in `app/ytdl.py` — including values that arrive via
   yt-dlp metadata, which sites can influence.
+
+
+## Interface e publicação local
+
+Para telas e fluxos deste fork, leia `.agents/skills/metube-interface/SKILL.md`.
+O usuário usa a aplicação em `http://127.0.0.1:8081`, servida por este projeto,
+não pelo cliente Expo em outro workspace. Compile e publique os assets e
+verifique esse endereço ao entregar alterações. A união de arquivos é uma
+funcionalidade explicitamente solicitada pelo dono deste fork.
+
+
+## Plataforma ativa
+
+O usuário determinou que a versão Android deve ser desconsiderada. Trabalhe
+apenas nesta aplicação web, disponível em `http://127.0.0.1:8081`, salvo nova
+solicitação explícita. Não gere APKs nem mantenha paridade com o cliente Expo.

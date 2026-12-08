@@ -326,6 +326,43 @@ async def test_upload_cookies_missing_field(mock_dqueue):
 
 
 @pytest.mark.asyncio
+async def test_upload_media_without_transcription_saves_file(mock_dqueue, monkeypatch, tmp_path):
+    monkeypatch.setattr(main.config, "DOWNLOAD_DIR", str(tmp_path))
+    mock_dqueue.transcription = None
+
+    transcribe_part = MagicMock()
+    transcribe_part.name = "transcribe"
+    transcribe_part.text = AsyncMock(return_value="false")
+    language_part = MagicMock()
+    language_part.name = "language"
+    language_part.text = AsyncMock(return_value="auto")
+    folder_part = MagicMock()
+    folder_part.name = "folder"
+    folder_part.text = AsyncMock(return_value="Aulas")
+    upload_part = MagicMock()
+    upload_part.name = "file"
+    upload_part.filename = "aula.mp4"
+    upload_part.read_chunk = AsyncMock(side_effect=[b"video", b""])
+
+    reader = MagicMock()
+    reader.next = AsyncMock(side_effect=[transcribe_part, language_part, folder_part, upload_part])
+    request = MagicMock(spec=web.Request)
+    request.multipart = AsyncMock(return_value=reader)
+
+    response = await main.transcribe_upload(request)
+    data = json.loads(response.text)
+
+    assert response.status == 200
+    assert data == {
+        "status": "ok",
+        "filename": os.path.join("Aulas", "aula.mp4"),
+        "transcribed": False,
+        "result": None,
+    }
+    assert (tmp_path / "Aulas" / "aula.mp4").read_bytes() == b"video"
+
+
+@pytest.mark.asyncio
 async def test_add_legacy_format_migrated(mock_dqueue):
     req = _json_request({"url": "https://example.com/v", "format": "m4a", "quality": "best"})
     resp = await main.add(req)
@@ -426,3 +463,58 @@ async def test_download_blocks_state_dir_files(monkeypatch):
         (download_dir / "video.mp4").unlink(missing_ok=True)
         (download_dir / percent_filename).unlink(missing_ok=True)
         state_dir.rmdir()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('latest', 'expected'), [('2099.01.01', 'available'), ('2000.01.01', 'current')])
+async def test_ytdlp_startup_update_check(monkeypatch, latest, expected):
+    response = MagicMock()
+    response.json = AsyncMock(return_value={'info': {'version': latest}})
+    response.__aenter__ = AsyncMock(return_value=response)
+    response.__aexit__ = AsyncMock(return_value=False)
+    session = MagicMock()
+    session.get.return_value = response
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    monkeypatch.setattr(main, 'ClientSession', lambda **kwargs: session)
+    monkeypatch.setattr(main.sio, 'emit', AsyncMock())
+    await main._check_ytdlp_update()
+    assert main._ytdlp_update == {'status': expected, 'latest': latest}
+    main.sio.emit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_ytdlp_update_check_handles_network_failure(monkeypatch):
+    monkeypatch.setattr(main, 'ClientSession', MagicMock(side_effect=OSError('offline')))
+    monkeypatch.setattr(main.sio, 'emit', AsyncMock())
+    await main._check_ytdlp_update()
+    assert main._ytdlp_update == {'status': 'error', 'latest': None}
+
+@pytest.mark.asyncio
+async def test_new_ytdlp_release_is_installed_automatically(monkeypatch):
+    response = MagicMock()
+    response.json = AsyncMock(return_value={'info': {'version': '2099.01.01'}})
+    response.__aenter__ = AsyncMock(return_value=response)
+    response.__aexit__ = AsyncMock(return_value=False)
+    session = MagicMock()
+    session.get.return_value = response
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    monkeypatch.setattr(main, 'ClientSession', lambda **kwargs: session)
+    monkeypatch.setattr(main.sio, 'emit', AsyncMock())
+    monkeypatch.setenv('METUBE_AUTO_UPDATE', '1')
+    install = AsyncMock()
+    monkeypatch.setattr(main, '_install_ytdlp_update', install)
+    await main._check_ytdlp_update()
+    install.assert_awaited_once_with('2099.01.01')
+    assert main._ytdlp_update['status'] == 'installing'
+
+
+@pytest.mark.asyncio
+async def test_update_waits_for_downloads_and_requests(mock_dqueue, monkeypatch):
+    monkeypatch.setattr(main, '_active_work_requests', 1)
+    assert not main._can_apply_ytdlp_update()
+    monkeypatch.setattr(main, '_active_work_requests', 0)
+    mock_dqueue.queue.items.return_value = [('video', object())]
+    assert not main._can_apply_ytdlp_update()
+    mock_dqueue.queue.items.return_value = []
+    assert main._can_apply_ytdlp_update()

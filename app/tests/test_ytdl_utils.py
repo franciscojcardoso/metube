@@ -81,6 +81,7 @@ from ytdl import (
     _sanitize_entry_for_pickle,
     _sanitize_path_component,
     _short_title_for_failed_url,
+    _with_reddit_browser_cookies,
 )
 
 # Detect whether the real yt-dlp is loaded (as opposed to the minimal fake
@@ -825,6 +826,28 @@ class ShortTitleForFailedUrlTests(unittest.TestCase):
         # A malformed IPv6-looking host raises ValueError in urlsplit().hostname.
         malformed = "https://[::1/watch"
         self.assertEqual(_short_title_for_failed_url(malformed), malformed)
+
+
+class BrowserCookiesTests(unittest.TestCase):
+    def test_browser_for_any_host_and_explicit_options(self):
+        from unittest.mock import patch
+        with patch.dict(os.environ, {"METUBE_BROWSER_COOKIES": "chrome", "METUBE_BROWSER_KEYRING": "GNOMEKEYRING"}):
+            for url in ("https://www.reddit.com/post", "https://example.com/video"):
+                opts = _with_reddit_browser_cookies(url, {})
+                self.assertEqual(opts["cookiesfrombrowser"], ("chrome", None, "GNOMEKEYRING", None))
+                self.assertEqual(opts["_metube_cookie_host"], url.split("/")[2])
+            explicit = {"cookiefile": "/tmp/cookies.txt"}
+            self.assertEqual(_with_reddit_browser_cookies("https://example.com", explicit), explicit)
+
+    def test_cookie_filter_keeps_only_applicable_domains(self):
+        from http.cookiejar import Cookie, CookieJar
+        from types import SimpleNamespace
+        from ytdl import _scope_browser_cookies
+        jar = CookieJar()
+        for domain in (".example.com", "other.example.com", ".unrelated.com"):
+            jar.set_cookie(Cookie(0, "session", "value", None, False, domain, True, domain.startswith('.'), '/', True, False, None, False, None, None, {}, False))
+        _scope_browser_cookies(SimpleNamespace(cookiejar=jar), {"_metube_cookie_host": "www.example.com"})
+        self.assertEqual([cookie.domain for cookie in jar], [".example.com"])
 
 
 if __name__ == "__main__":

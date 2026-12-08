@@ -14,12 +14,36 @@ export STATE_DIR="${STATE_DIR:-$data_home/metube}"
 export BASE_DIR="$project_dir"
 export HOST="127.0.0.1"
 export PORT="${PORT:-8081}"
+export METUBE_AUTO_UPDATE=1
+# Use the default browser for locally scoped authentication cookies.
+if [ -z "${METUBE_BROWSER_COOKIES:-}" ]; then
+  browser_desktop=$(xdg-settings get default-web-browser 2>/dev/null || true)
+  case "$browser_desktop" in
+    *firefox*) METUBE_BROWSER_COOKIES=firefox ;;
+    *chromium*) METUBE_BROWSER_COOKIES=chromium ;;
+    *brave*) METUBE_BROWSER_COOKIES=brave ;;
+    *vivaldi*) METUBE_BROWSER_COOKIES=vivaldi ;;
+    *edge*) METUBE_BROWSER_COOKIES=edge ;;
+    *opera*) METUBE_BROWSER_COOKIES=opera ;;
+    *chrome*) METUBE_BROWSER_COOKIES=chrome ;;
+  esac
+fi
+export METUBE_BROWSER_COOKIES
+export METUBE_BROWSER_KEYRING="${METUBE_BROWSER_KEYRING:-GNOMEKEYRING}"
+export METUBE_UV_PATH="${METUBE_UV_PATH:-$HOME/.local/bin/uv}"
 export TRANSCRIPTION_URL="${TRANSCRIPTION_URL:-http://127.0.0.1:9000/v1/audio/transcriptions}"
 export TRANSCRIPTION_API_KEY="${TRANSCRIPTION_API_KEY:-metube-local-whisper}"
 export TRANSCRIPTION_MODEL="${TRANSCRIPTION_MODEL:-small}"
 export TRANSCRIPTION_TIMEOUT="${TRANSCRIPTION_TIMEOUT:-14400}"
 
 while true; do
+  update_version=$(cat "$STATE_DIR/ytdlp-updates/active" 2>/dev/null || true)
+  case "$update_version" in
+    ''|*[!0-9.]*) ;;
+    *) if [ -d "$STATE_DIR/ytdlp-updates/$update_version/yt_dlp" ]; then
+         export PYTHONPATH="$STATE_DIR/ytdlp-updates/$update_version${PYTHONPATH:+:$PYTHONPATH}"
+       fi ;;
+  esac
   set +e
   "$project_dir/.venv/bin/python" "$project_dir/app/main.py"
   status=$?

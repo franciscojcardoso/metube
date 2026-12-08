@@ -680,6 +680,9 @@ async def test_extract_info_preset_null_download_archive_overrides_global(dq_env
         def __init__(self, params=None):
             captured_params.append(params)
 
+        def add_info_extractor(self, extractor):
+            assert extractor.ie_key() in {'Blogger', 'Superhentais'}
+
         def extract_info(self, url, download=False):
             return {
                 "_type": "video",
@@ -726,6 +729,9 @@ async def test_extract_info_metube_extract_keys_win_over_preset(dq_env):
     class FakeYoutubeDL:
         def __init__(self, params=None):
             captured_params.append(params)
+
+        def add_info_extractor(self, extractor):
+            assert extractor.ie_key() in {'Blogger', 'Superhentais'}
 
         def extract_info(self, url, download=False):
             return {
@@ -923,6 +929,9 @@ async def test_extraction_pass_never_writes_feed_metadata(dq_env):
     class FakeYoutubeDL:
         def __init__(self, params=None):
             captured.append(params)
+
+        def add_info_extractor(self, extractor):
+            assert extractor.ie_key() in {'Blogger', 'Superhentais'}
 
         def extract_info(self, url, download=False):
             return {"_type": "video", "id": "v", "title": "V", "url": url, "webpage_url": url}
