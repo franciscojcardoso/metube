@@ -146,3 +146,29 @@ async def test_comparison_caption_is_removed_after_markdown_is_written(tmp_path,
     assert Path(tmp_path / result["markdown"]).is_file()
     assert not subtitle.exists()
     assert sorted(path.name for path in tmp_path.iterdir()) == ["video.md", "video.mp4"]
+
+
+async def test_transcribe_upload_saves_content_and_transcribes(tmp_path, aiohttp_client, monkeypatch):
+    import aiohttp
+    from unittest.mock import AsyncMock, MagicMock
+    import main
+
+    monkeypatch.setattr(main.config, "DOWNLOAD_DIR", str(tmp_path))
+    mock_service = MagicMock()
+    mock_service.transcribe = AsyncMock(return_value={"winner": "whisper", "markdown": "aula.md"})
+    monkeypatch.setattr(main.dqueue, "transcription", mock_service)
+
+    main.app._loop = None
+    client = await aiohttp_client(main.app)
+    form = aiohttp.FormData()
+    form.add_field("language", "pt")
+    form.add_field("file", b"RIFFfakeaudiodata", filename="aula.mp3", content_type="audio/mpeg")
+
+    resp = await client.post("/transcribe-upload", data=form)
+    assert resp.status == 200
+    data = await resp.json()
+    assert data["status"] == "ok"
+    assert data["filename"] == "aula.mp3"
+    assert (tmp_path / "aula.mp3").read_bytes() == b"RIFFfakeaudiodata"
+    mock_service.transcribe.assert_awaited_once()
+
